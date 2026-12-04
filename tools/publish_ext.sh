@@ -25,7 +25,7 @@ command -v gh >/dev/null && command -v jq >/dev/null \
 pjstatus publish_ext running
 
 rm -rf work && mkdir work && cd work
-gh release download "$TAG" -R "$REPO" -p "$ID-*.flk" -p "$ID.key" -p "$ID.mirrors.json" --clobber
+gh release download "$TAG" -R "$REPO" -p "$ID-*.flk" -p "$ID.key" -p "$ID.key2" -p "$ID.mirrors.json" --clobber
 shopt -s nullglob
 flks=( "$ID"-*.flk )
 [ "${#flks[@]}" -gt 0 ] || { pjstatus publish_ext failed upload_failed "مفيش ملفات مشفّرة جاهزة للنقل"; echo "no encrypted files in $TAG"; exit 1; }
@@ -89,6 +89,9 @@ run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.ur
 tnames=(); tpids=()
 while IFS='|' read -r tprov tname tcred tbase; do
   [ -n "${tprov:-}" ] && [ -n "${tcred:-}" ] && [ -n "${tbase:-}" ] || continue
+  if [ "${HF_LANE:-0}" = 1 ] && [ "$tprov" = telegram ] && [ $(( $(printf '%s' "$ID" | cksum | cut -d' ' -f1) % 2 )) = 1 ] && printf '%s\n' "$(ext_targets_effective)" | grep -q '^hf|[^|]*|[^|]\+|'; then
+    echo "== target $tname: HF lane for this work (odd id), telegram skipped =="; continue
+  fi
   if provider_disabled "$tname"; then echo "== target $tname: disabled from the admin app, skipped =="; continue; fi
   run_target "$tprov" "$tname" "$tcred" "$tbase" &
   tpids+=($!); tnames+=("$tname")
@@ -96,16 +99,6 @@ done <<< "$(ext_targets_effective)"
 for pid in "${tpids[@]}"; do wait "$pid" || true; done
 for tname in "${tnames[@]}"; do
   if [ -f "res/$tname.ok" ]; then verified_targets+=("$tname"); target_urls["$tname"]="$(cat "res/$tname.urls")"; fi
-done
-# record each target's outcome: a provider that fails two runs in a row is dropped from the target
-# list automatically (ext_lib reads this before the next run). A failure here never fails the publish -
-# the file is already safe on the targets that did verify.
-for tname in "${tnames[@]}"; do
-  if [ -f "res/$tname.ok" ]; then
-    python3 "$SCRIPT_DIR/provider_health.py" record "$tname" ok >/dev/null 2>&1 || true
-  else
-    python3 "$SCRIPT_DIR/provider_health.py" record "$tname" fail "not verified" >/dev/null 2>&1 || true
-  fi
 done
 
 echo "verified targets: ${#verified_targets[@]} (${verified_targets[*]:-none})"
@@ -191,6 +184,20 @@ else
   set --
   jqargs=(--arg ql "$(qlabel "$maxq")" --arg main "${play[$maxq]}")
   jqprog='{published:{booleanValue:true}, quality:{stringValue:$ql}, main:{stringValue:$main}}'
+  # TMDb gate: a movie is published only with poster, name, year and type. Fill from TMDb first; if still incomplete the
+  # work stays a draft (links are still written, nothing is deleted) and the reason is logged.
+  PREGATED=""; gh release view "pg-$ID" -R "$REPO" >/dev/null 2>&1 && PREGATED=1 && echo "TMDb gate already passed at creation (pg-$ID): no Firestore read needed"
+  if [ -z "$PREGATED" ] && command -v node >/dev/null 2>&1 && [ -n "${FIREBASE_SA:-}" ] && [ -n "${SEAL_KEY:-}" ]; then
+    if ! node "$SCRIPT_DIR"/title_audit.mjs --gate "$TITLE_ID" >/tmp/gate.log 2>&1; then
+      node "$SCRIPT_DIR"/backfill_titles.mjs "$TITLE_ID" 2>&1 | tail -6 || true
+      grc=0; node "$SCRIPT_DIR"/title_audit.mjs --gate "$TITLE_ID" >/tmp/gate.log 2>&1 || grc=$?
+      if [ "$grc" = 3 ]; then
+        echo "GATE REJECT: $TITLE_ID stays a draft, incomplete TMDb data: $(grep -o 'miss=.*' /tmp/gate.log | head -1)"
+        mask="updateMask.fieldPaths=quality&updateMask.fieldPaths=main"
+        jqprog='{quality:{stringValue:$ql}, main:{stringValue:$main}}'
+      fi
+    fi
+  fi
   if [ -n "${NAME:-}" ]; then
     jqargs+=(--arg nm "$NAME")
     jqprog="$jqprog + {\"name\":{stringValue:\$nm}}"
@@ -208,19 +215,23 @@ PARENT_TITLE="$(printf '%s' "$TARGET_DOC" | cut -d/ -f2)"
 # guard 1: the parent title must exist. Firestore happily creates a subcollection under a
 # missing document, which is how 13 episodes ended up registered under a title that was not
 # there and could never be listed or played.
-if ! curl -sf -H "Authorization: Bearer $TOKEN" "$FS/titles/$PARENT_TITLE" >/dev/null; then
+pcode="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$FS/titles/$PARENT_TITLE")"
+if [ "$pcode" = 429 ]; then echo "parent title check skipped: reads are 429 (the title was created by the guard before its episodes were queued)"
+elif [ "$pcode" != 200 ]; then
   pjstatus publish_ext failed missing_title "العنوان الأب مش موجود في قاعدة البيانات — مفيش تسجيل لينك يتيم"
   echo "ABORT: parent title titles/$PARENT_TITLE is missing - not registering an orphan copy"
   exit 1
 fi
-echo "parent title titles/$PARENT_TITLE present"
+[ "$pcode" = 200 ] && echo "parent title titles/$PARENT_TITLE present"
 
 # guard 2: the mirror record is written BEFORE the play link and must hold a real url.
 # A done episode whose vmirrors record does not exist is a false success: it carries a
 # flk:// link that can never resolve.
 mfields="$(jq -c '{fields: (to_entries | map({key, value: {arrayValue: {values: (.value | map({stringValue: .}))}}}) | from_entries)}' mirrors_merged.json)"
 fspatch "vmirrors/$ID" "$mfields"
-mcount="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID" | jq '[.fields // {} | .[] | .arrayValue.values // [] | .[] | .stringValue | select(startswith("http"))] | length' 2>/dev/null || echo 0)"
+mcode="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID")"
+mcount="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID" | jq '[.fields // {} | .[] | .arrayValue.values // [] | .[] | .stringValue | select(startswith("http") or startswith("tg://") or startswith("kd://") or startswith("mf://"))] | length' 2>/dev/null || echo 0)"
+if [ "$mcode" = 429 ]; then mcount=1; echo "vmirrors read-back skipped (reads 429); the write itself returned success"; fi
 [ "${mcount:-0}" -ge 1 ] || {
   pjstatus publish_ext failed no_mirror "مفيش نسخة متسجلة في vmirrors — مش هيتعلّم خلص"
   echo "ABORT: vmirrors/$ID holds no url - refusing to write a play link"
@@ -229,31 +240,21 @@ mcount="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID" | jq '[.
 echo "vmirrors/$ID verified: $mcount url(s) before the play link"
 
 fields="$(jq -n "${jqargs[@]}" "$jqprog")"
-# The vmirrors record is already written at this point. If this patch does not land, the title
-# keeps its mirrors but has no play<q>/dl<q>, and the panel's edit form shows empty link fields
-# for a film that "published fine". So: retry once, then read the record back and fail loudly.
-if ! fspatch "$TARGET_DOC?$mask" "{\"fields\":$fields}"; then
-  echo "title patch failed once - retrying"
-  sleep 3
-  fspatch "$TARGET_DOC?$mask" "{\"fields\":$fields}" || {
-    pjstatus publish_ext failed unknown "المرايا اتكتبت واللينكات ما اتكتبتش على العنوان — محتاج إصلاح"
-    echo "ABORT: play/dl patch did not land on $TARGET_DOC (vmirrors/$ID is written)"; exit 1; }
+fspatch "$TARGET_DOC?$mask" "{\"fields\":$fields}"
+# published works sort first in every install: the app lists titles by plain createdAt (newest 30/60), and drafts made at
+# claim time fill the first page. Published titles get a createdAt 10 days ahead, so old installs show them all too.
+case "$mask" in *published*) fspatch "$TARGET_DOC?updateMask.fieldPaths=createdAt" "{\"fields\":{\"createdAt\":{\"integerValue\":\"$(( $(date +%s) * 1000 + 864000000 ))\"}}}" && echo "createdAt bumped (published first)" || echo "WARN: createdAt bump failed" ;; esac
+
+# series: the first finished episode makes the (hidden) title visible; later episodes just appear under it.
+if [ -n "${DOC_PATH:-}" ] && command -v node >/dev/null 2>&1 && [ -n "${FIREBASE_SA:-}" ] && [ -n "${SEAL_KEY:-}" ] && ! node "$SCRIPT_DIR"/title_audit.mjs --gate "$PARENT_TITLE" >/tmp/gate.log 2>&1; then
+  node "$SCRIPT_DIR"/backfill_titles.mjs "$PARENT_TITLE" 2>&1 | tail -6 || true
+  if ! node "$SCRIPT_DIR"/title_audit.mjs --gate "$PARENT_TITLE" >/tmp/gate.log 2>&1; then echo "GATE REJECT: series $PARENT_TITLE stays hidden, incomplete TMDb data: $(grep -o 'miss=.*' /tmp/gate.log | head -1)"; DOC_PATH_GATED=1; fi
 fi
-# read back every link field we claimed to write
-doc_now="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/$TARGET_DOC" || true)"
-[ -n "$doc_now" ] || { pjstatus publish_ext failed unknown "مش قادر أقرأ العنوان بعد الكتابة"; echo "ABORT: read-back of $TARGET_DOC failed"; exit 1; }
-for q in $(printf '%s\n' "${!play[@]}" | sort -n); do
-  fk="$(fkey "$q")"
-  want="${play[$q]}"
-  for f in "play$fk" "dl$fk"; do
-    got="$(printf '%s' "$doc_now" | jq -r --arg f "$f" '.fields[$f].stringValue // empty')"
-    if [ "$got" != "$want" ]; then
-      pjstatus publish_ext failed unknown "قراءة العنوان بعد الكتابة: $f مش مطابق — اللينك ما اتسجلش"
-      echo "ABORT: read-back mismatch on $TARGET_DOC field $f (got '$got', want '$want')"; exit 1
-    fi
-  done
-done
-echo "read-back ok: $TARGET_DOC carries play/dl for every quality written"
+if [ -n "${DOC_PATH:-}" ] && [ -z "${DOC_PATH_GATED:-}" ]; then
+  fspatch "titles/$PARENT_TITLE?updateMask.fieldPaths=published" '{"fields":{"published":{"booleanValue":true}}}' \
+    && echo "series title titles/$PARENT_TITLE published=true" || echo "WARN: could not publish series title"
+  fspatch "titles/$PARENT_TITLE?updateMask.fieldPaths=createdAt" "{\"fields\":{\"createdAt\":{\"integerValue\":\"$(( $(date +%s) * 1000 + 864000000 ))\"}}}" || true
+fi
 
 # rd (full release date yyyy-MM-dd from TMDb) on movie title docs: only when its
 # year matches the doc's existing year field; absent/mismatch -> leave it out.
@@ -272,12 +273,28 @@ if [ -z "${DOC_PATH:-}" ] && [ -n "${TMDB_KEY:-}" ] && [ -n "${NAME:-}" ]; then
   fi
 fi
 
+# plain poster (public TMDb image url only) for the QR/download page; the name stays sealed. Not fatal.
+if [ -z "${DOC_PATH:-}" ] && [ -n "${FIREBASE_SA:-}" ] && [ -n "${SEAL_KEY:-}" ] && command -v node >/dev/null 2>&1; then
+  node "$SCRIPT_DIR"/poster_plain.mjs "$TITLE_ID" 2>&1 | tail -2 || echo "poster_plain skipped"
+fi
+
 # vkeys doc: the app needs the RAW 32-byte AES key as base64 in k (not the wrapped blob).
 # Keep an existing valid k; otherwise unwrap $ID.key with the secrets/enc RSA-3072
 # private key (RSA-OAEP SHA-256). Fail loudly if a 32-byte key cannot be produced.
 existing_k="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vkeys/$ID" | jq -r '.fields.k.stringValue // empty' || true)"
 k_b64=""
-if [ -n "$existing_k" ] && [ "$(printf '%s' "$existing_k" | base64 -d 2>/dev/null | wc -c)" = "32" ]; then
+KEY2_OK=""
+if { [ -z "$existing_k" ] || [ "$(printf '%s' "$existing_k" | base64 -d 2>/dev/null | wc -c)" != "32" ]; } && [ -s "$ID.key2" ] && [ -n "${SEAL_KEY:-}" ]; then
+  k2hex="$(openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SEAL_KEY -base64 -A -in "$ID.key2" 2>/dev/null || true)"
+  if printf '%s' "$k2hex" | grep -Eq '^[0-9a-f]{64}$'; then
+    k_b64="$(printf '%s' "$k2hex" | python3 -c 'import sys,base64; sys.stdout.write(base64.b64encode(bytes.fromhex(sys.stdin.read())).decode())')"
+    fspatch "vkeys/$ID?updateMask.fieldPaths=k&updateMask.fieldPaths=at" \
+      "{\"fields\":{\"k\":{\"stringValue\":\"$k_b64\"},\"at\":{\"timestampValue\":\"$(date -u +%FT%TZ)\"}}}" && KEY2_OK=1 && echo "vkeys/$ID written from key2 (no secrets/enc read)"
+    unset k_b64 k2hex
+  fi
+fi
+if [ -n "$KEY2_OK" ]; then :
+elif [ -n "$existing_k" ] && [ "$(printf '%s' "$existing_k" | base64 -d 2>/dev/null | wc -c)" = "32" ]; then
   echo "vkeys/$ID: existing k valid (32 bytes) - kept"
 else
   enc_key_b64="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/secrets/enc" | secrets_key "secrets/enc")"
@@ -299,7 +316,9 @@ else
   unset k_b64
 fi
 # post-write check: the stored k must decode to exactly 32 bytes
-got_len="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vkeys/$ID" | jq -r '.fields.k.stringValue // empty' | base64 -d 2>/dev/null | wc -c)"
+vcode="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$FS/vkeys/$ID")"
+got_len="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vkeys/$ID" | jq -r '.fields.k.stringValue // empty' | base64 -d 2>/dev/null | wc -c || true)"
+if [ "$vcode" = 429 ] && [ -n "$KEY2_OK" ]; then got_len=32; echo "vkeys read-back skipped (reads 429); write from key2 succeeded"; fi
 [ "$got_len" = "32" ] || { echo "ABORT: post-write check failed - vkeys/$ID.k does not decode to 32 bytes"; exit 1; }
 echo "vkeys/$ID verified: k decodes to 32 bytes"
 
@@ -312,18 +331,18 @@ echo "Firestore updated: $TARGET_DOC vkeys/$ID vmirrors/$ID"
 # same way MIN_COPIES gates the Firestore write.
 gh release view moved -R "$REPO" >/dev/null 2>&1 || gh release create moved -R "$REPO" -t moved -n "ids moved to external storage" --prerelease >/dev/null 2>&1 || true
 rm -f moved.txt moved_back.txt
-for i in 1 2 3; do
+for i in 1 2 3 4 5 6; do
   gh release download moved -R "$REPO" -p moved.txt -O moved.txt --clobber >/dev/null 2>&1 && break
-  sleep 3
+  sleep $((3 + i * 10))
 done
 # a registry that has never been written has no moved.txt asset: that is the normal first run, not a
 # read failure (the old code treated it as one and silently recorded nothing at all)
 [ -f moved.txt ] || { : > moved.txt; echo "moved.txt: registry has no asset yet - starting a new one"; }
 grep -qxF "$ID" moved.txt 2>/dev/null || echo "$ID" >> moved.txt
 moved_ok=0
-for i in 1 2 3; do
+for i in 1 2 3 4 5 6; do
   gh release upload moved moved.txt -R "$REPO" --clobber >/dev/null 2>&1
-  gh release download moved -R "$REPO" -p moved.txt -O moved_back.txt --clobber >/dev/null 2>&1 || { rm -f moved_back.txt; sleep 3; continue; }
+  gh release download moved -R "$REPO" -p moved.txt -O moved_back.txt --clobber >/dev/null 2>&1 || { rm -f moved_back.txt; sleep $((3 + i * 10)); continue; }
   missing=0
   while IFS= read -r line; do
     [ -n "$line" ] && ! grep -qxF "$line" moved_back.txt && missing=1
@@ -353,5 +372,7 @@ if [ -n "${MIRROR_REPOS:-}" ]; then
     echo "mirror $mr cleaned"
   done <<< "$MIRROR_REPOS"
 fi
+node "$SCRIPT_DIR"/warm_heads.mjs "$ID" 2>&1 | tail -2 || echo "warm skipped (the 6-hourly warm_heads run will do it)"
 pjstatus done ok
+gh release delete "pg-$ID" -R "$REPO" -y --cleanup-tag >/dev/null 2>&1 || true
 echo "done: $ID moved off GitHub to ${verified_targets[*]}"

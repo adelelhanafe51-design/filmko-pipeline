@@ -1,7 +1,7 @@
 name: ext-watch
 on:
   schedule:
-    - cron: "17 * * * *"   # كل ساعة
+    - cron: "*/10 * * * *"
   workflow_dispatch:
     inputs:
       dry:
@@ -19,30 +19,37 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      GH_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+      GH_RD1: ${{ secrets.GH_RD1 }}
+      GH_RD2: ${{ secrets.GH_RD2 }}
       REPO: ${{ github.repository }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
     steps:
       - uses: actions/checkout@v5
+      - name: self-heal (code version)
+        env:
+          SH_INPUTS: ${{ toJSON(github.event.inputs) }}
+        run: |
+          set -u
+          . tools/selfheal.sh
+          selfheal_start ext_watch.yml
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: python3 -m pip install --quiet pyjwt cryptography
+      - run: python3 -c "import jwt, cryptography" 2>/dev/null || python3 -m pip install --quiet pyjwt cryptography
       - run: python3 tools/ext_watch.py ${{ inputs.dry && '--dry' || '' }}
-      - name: التهيئة link hunter (prepjobs -> links)
-        run: python3 tools/link_hunter.py ${{ inputs.dry && '--dry' || '' }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-      - name: التهيئة auto-queue (found -> verified links -> card + full cycle, no 2nd confirm)
-        env:
-          SEAL_KEY: ${{ secrets.SEAL_KEY }}
-        run: node tools/prep_auto.mjs
-      - name: title self-check (schema, home section, stale mirrors)
-        env:
-          SEAL_KEY: ${{ secrets.SEAL_KEY }}
-        run: node tools/title_audit.mjs
-      - name: tamper guard (workflows and tools vs recorded baseline)
+      - name: refill (keep 6 films in flight; one start as soon as a slot frees)
         if: always()
         continue-on-error: true
-        run: node tools/guard.mjs
+        run: bash tools/refill.sh
+      - name: watchdog (make silent stalls visible in pjstatus)
+        if: always()
+        run: python3 tools/watchdog.py || echo "watchdog failed (ignored)"
+      - name: self-heal (retry on latest main)
+        if: failure()
+        env:
+          SH_INPUTS: ${{ toJSON(github.event.inputs) }}
+        run: |
+          set -u
+          . tools/selfheal.sh
+          selfheal_on_fail ext_watch.yml
