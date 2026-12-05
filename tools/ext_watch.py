@@ -146,7 +146,9 @@ def main():
     except Exception as e:
         print("app-jobs scan skipped (hub/pjobs):", e)
     print("candidates:", sorted(work))
-    runs = json.loads(gh("run", "list", "-R", REPO, "-w", "publish_ext.yml", "-L", "100", "--json", "displayTitle,status,conclusion,createdAt").stdout or "[]")
+    # gh run list -w can return runs of every workflow: filter by workflowName so fetch runs are not counted as publishes
+    runs = json.loads(gh("run", "list", "-R", REPO, "-w", "publish_ext.yml", "-L", "100", "--json", "displayTitle,status,conclusion,createdAt,workflowName").stdout or "[]")
+    runs = [r for r in runs if r.get("workflowName") in (None, "", "publish_ext")]
     PUB_CAP = 6  # max concurrent publish-ext runs (queued+running) so they never take all jobs slots
     ready = []
     _live = [r for r in runs if r["status"] in ("queued", "in_progress", "waiting", "pending")]
