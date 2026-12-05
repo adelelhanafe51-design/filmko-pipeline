@@ -46,6 +46,21 @@ try {
     owners.add(o); uniq.push(line);
   }
   out.length = 0; out.push(...uniq);
+  // حصة GitHub لكل توكن 5000/ساعة: بنسأل /rate_limit (مجاني ومش بيتحسب من الحصة) وبنستبعد أي توكن باقي له أقل من 300 طلب
+  // عشان الدورة ماتموتش بـ403 في نص الشغل.
+  const FLOOR = Number(process.env.FLEET_MIN_REMAINING || 300);
+  const alive = [];
+  for (const line of out) {
+    const tok = line.split('|')[1];
+    let rem = -1;
+    try {
+      const r = await fetch('https://api.github.com/rate_limit', { headers: { Authorization: 'Bearer ' + tok, 'User-Agent': 'filmko-fleet' } });
+      if (r.ok) { const j = await r.json(); rem = Number(j?.resources?.core?.remaining ?? j?.rate?.remaining ?? -1); }
+    } catch {}
+    if (rem >= 0 && rem < FLOOR) { process.stderr.write('fleet: token skipped, only ' + rem + ' requests left\n'); continue; }
+    alive.push(line);
+  }
+  out.length = 0; out.push(...alive);
   if (!out.length && process.env.GH_FLEET) out.push(...process.env.GH_FLEET.split('\n').map(x => x.trim()).filter(Boolean));
   process.stdout.write(out.join('\n') + (out.length ? '\n' : ''));
 } catch (e) {
