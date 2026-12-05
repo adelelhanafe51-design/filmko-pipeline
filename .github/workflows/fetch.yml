@@ -45,7 +45,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 340
     env:
-      GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+      # releases in this repo need contents:write; GH_PAT got 404 on release create
+      GH_TOKEN: ${{ github.token }}
       URL: ${{ inputs.url }}
       IN_URL: ${{ inputs.url }}
       PAR_TEST: ${{ inputs.parallel_test }}
