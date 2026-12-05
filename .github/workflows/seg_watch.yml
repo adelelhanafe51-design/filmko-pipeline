@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 58
     env:
-      GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+      GH_TOKEN: ${{ github.token }}
       GH_RD1: ${{ secrets.GH_RD1 }}
       GH_RD2: ${{ secrets.GH_RD2 }}
       ONCE: ${{ inputs.once }}
