@@ -1,6 +1,8 @@
 name: redo-drain
 run-name: redo-drain
 on:
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
