@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:
-      WR: ${{ secrets.GH_PAT || github.token }}
+      WR: ${{ github.token }}
       RD: ${{ secrets.GH_RD1 || secrets.GH_PAT || github.token }}
       REPO: ${{ github.repository }}
       T0: "2026-12-04T18:45:00Z"
