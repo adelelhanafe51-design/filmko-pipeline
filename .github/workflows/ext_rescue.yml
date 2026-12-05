@@ -1,6 +1,8 @@
 name: ext-rescue
 run-name: ext-rescue
 on:
+  schedule:
+    - cron: "*/20 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
