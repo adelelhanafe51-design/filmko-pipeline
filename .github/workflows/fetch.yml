@@ -610,7 +610,7 @@ jobs:
 
             gh release create "$TAG" ./*.flk "./$ID.key" $([ -s "$ID.key2" ] && echo "./$ID.key2") "./$ID.mirrors.json" --title "$VID" --notes "filmko video$([ "${DETACH:-0}" = 1 ] || [ "${PRIO:-0}" = 1 ] || [ "${RESUMED:-0}" = 1 ] && echo " prio")"
             pjstatus fetch ok
-            if [ "${#LIVE[@]:-0}" -ge 1 ]; then for i in "${LIVE[@]}"; do ghx "$i" release delete "$TAGP" -R "${FLEET_R[$i]}" --cleanup-tag -y >/dev/null 2>&1 || true; done; fi
+            if [ "${LIVE+x}" = x ] && [ "${#LIVE[@]}" -ge 1 ]; then for i in "${LIVE[@]}"; do ghx "$i" release delete "$TAGP" -R "${FLEET_R[$i]}" --cleanup-tag -y >/dev/null 2>&1 || true; done; fi
             gh release delete "part-$VID" --cleanup-tag -y >/dev/null 2>&1 || true
             gh release delete "det-$VID" --cleanup-tag -y >/dev/null 2>&1 || true
             # لا نستنى جدولة GitHub (ممكن تتأخر لساعة): نشغّل النشر فورًا
