@@ -852,7 +852,7 @@ def gh_claim(item_id):
                 at = int(json.loads(base64.b64decode(d.get("content") or "").decode()).get("at") or 0)
             except Exception:
                 at = 0
-            ttl = int(float(os.environ.get("CLAIM_TTL_H", "2")) * 3600)
+            ttl = int(float(os.environ.get("CLAIM_TTL_H", "2")) * 3600)   # Adel 17:35: سقف الوظيفة بقى ساعة، فالقفل ساعتين (لازم يعيش أطول من التشغيلة الجارية) والبند المتقتول يرجع في الدورة اللي بعدها
             if at and time.time() - at < ttl:
                 return False
             payload2 = json.dumps({"message": "reclaim " + item_id, "sha": d.get("sha"),
@@ -869,7 +869,8 @@ def gh_claim(item_id):
                 return False
         log("  ! gh claim", e.code)
         # Adel 18:42 (7 Dec): الحجز لازم يمنع التصادم - رد مش واضح => قفل بالـref،
-        # ولو الـref كمان فشل البند يتأجل دورة بدل ما يتشغل مرتين.
+        # ولو الـref كمان فشل البند يتأجل دورة بدل ما يتشغل مرتين. الاستثناء الوحيد: 403/429
+        # (حد API مش مشكلة منطق) - برضه بنأجّل، عشان ما نعملش نسختين من نفس الفيلم.
         if e.code in (403, 429):
             log("   ! claims API limited (%s) - البند يتأجل الدورة الجاية بدل مخاطرة تكرار" % e.code)
             return False
@@ -958,9 +959,67 @@ def _pick():
     return best or (REPO, GH)
 
 
+_BATCH = []                      # Adel 19:20 (7 Dec): تجميع عناصر في تشغيلة واحدة بدل تشغيلة لكل عنصر
+BATCH_N = int(float(os.environ.get("BATCH_N", "20")))
+BATCH_MAX_LIVE = int(float(os.environ.get("BATCH_MAX_LIVE", "3")))
+
+
+def _batch_live():
+    """عدد تشغيلات fetch batch الشغالة على الحساب — السقف 3 عشان المواضع تفضل متحركة."""
+    n = 0
+    for repo, tok in _accts():
+        for st in ("in_progress", "queued"):
+            u = "https://api.github.com/repos/%s/actions/runs?status=%s&per_page=100" % (repo, st)
+            try:
+                r = urllib.request.Request(u, headers={"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"})
+                with urllib.request.urlopen(r, timeout=30) as f:
+                    d = json.loads(f.read().decode())
+                n += sum(1 for x in d.get("workflow_runs", []) if (x.get("name") or "").startswith("fetch batch"))
+            except Exception:
+                pass
+    return n
+
+
+def _flush_batch():
+    """يبعت اللي اتجمع كتشغيلة fetch_batch واحدة. True = اتبعتت (أو مفيش حاجة)."""
+    global _BATCH
+    if not _BATCH:
+        return True
+    if DRY:
+        log("    [dry] batch", len(_BATCH), "items")
+        _BATCH = []
+        return True
+    live = _batch_live()
+    if live >= BATCH_MAX_LIVE:
+        log("   ! batch: %d شغالة (السقف %d) — %d عنصر هيتأجلوا للدورة الجاية" % (live, BATCH_MAX_LIVE, len(_BATCH)))
+        _BATCH = []
+        return False
+    items = "\n".join("%s|%s" % (i, u) for i, u in _BATCH)
+    body = json.dumps({"ref": "main", "inputs": {"items": items, "limit": str(len(_BATCH))}}).encode()
+    u = "https://api.github.com/repos/%s/actions/workflows/fetch_batch.yml/dispatches" % REPO
+    try:
+        r = urllib.request.Request(u, data=body, method="POST",
+                                   headers={"Authorization": "Bearer " + GH, "Accept": "application/vnd.github+json",
+                                            "Content-Type": "application/json"})
+        urllib.request.urlopen(r, timeout=40).read()
+        log("    batch dispatched:", len(_BATCH), "عنصر في تشغيلة واحدة")
+        _BATCH = []
+        return True
+    except Exception as e:
+        log("  ! batch dispatch", str(e)[:80])
+        _BATCH = []
+        return False
+
+
 def dispatch(item_id, url, referer="", doc_path=""):
     if DRY:
         log("    [dry] dispatch", item_id, url[:70], doc_path)
+        return True
+    if BATCH_N > 1 and not doc_path and not PRIO:
+        _BATCH.append((item_id, url))
+        log("    + batch", len(_BATCH), "/", BATCH_N, item_id)
+        if len(_BATCH) >= BATCH_N:
+            _flush_batch()
         return True
     ins = {"id": item_id, "url": url, "detach": "1"}   # fetch يخرج بعد توزيع الشرائح (seg_watch بيكمل) فمايمسكش slot
     if doc_path:
@@ -2307,4 +2366,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    _rc = 0
+    try:
+        _rc = main()
+    finally:
+        _flush_batch()      # اللي اتجمع وماوصلش 20 بيتشحن آخر التشغيلة بدل ما يضيع
+    sys.exit(_rc)

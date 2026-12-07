@@ -49,10 +49,14 @@ jobs:
           set -euo pipefail
           : > /tmp/items.txt
           if [ -n "${ITEMS_IN:-}" ]; then
-            printf '%s\n' "$ITEMS_IN" | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep -E '^[a-z0-9]+$' | head -n "${LIMIT_IN:-20}" | while read -r i; do
-              u="$(awk -F'\t' -v k="$i" '$1==k{print $2; exit}' tools/redo_queue.tsv 2>/dev/null || true)"
-              printf '%s\t%s\n' "$i" "$u" >> /tmp/items.txt
-            done
+            # صيغتين: "id|url" لكل سطر (من الفيدر) أو "id" بس (والمصدر tools/redo_queue.tsv)
+            printf '%s\n' "$ITEMS_IN" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | while IFS='|' read -r i u; do
+              case "$i" in ''|*[!a-z0-9]*) continue ;; esac
+              if [ -z "${u:-}" ]; then
+                u="$(awk -F'\t' -v k="$i" '$1==k{print $2; exit}' tools/redo_queue.tsv 2>/dev/null || true)"
+              fi
+              printf '%s\t%s\n' "$i" "$u"
+            done | head -n "${LIMIT_IN:-20}" > /tmp/items.txt
           else
             head -n "${LIMIT_IN:-20}" tools/redo_queue.tsv | awk -F'\t' 'NF>1 && $1 ~ /^[a-z0-9]+$/{print $1"\t"$2}' > /tmp/items.txt
           fi
@@ -65,7 +69,7 @@ jobs:
             [ -n "${id:-}" ] || continue
             if ! python3 tools/claim_one.py "$id"; then skipped=$((skipped+1)); echo "SKIP $id (محجوز)"; continue; fi
             echo "=== ITEM $id start $(date -u +%H:%M:%S)"
-            if ( export VID="$id" ITEM_ID="$id" IN_URL="${url:-}" URL="${url:-}" DETACH=0 PAR_TEST="" PRIO="" RESUME="" ADDQ=0 MAXQ="" DUR_TOL=60 REPLACEQ="" DOC_PATH_IN=""; timeout -k 5 420 bash /tmp/one.sh ); then
+            if ( export VID="$id" ITEM_ID="$id" IN_URL="${url:-}" URL="${url:-}" DETACH=1 PAR_TEST="" PRIO="" RESUME="" ADDQ=0 MAXQ="" DUR_TOL=60 REPLACEQ="" DOC_PATH_IN=""; timeout -k 5 420 bash /tmp/one.sh ); then
               ok=$((ok+1)); echo "=== ITEM $id OK"
             else
               bad=$((bad+1)); echo "=== ITEM $id FAILED - البند يرجع الطابور (الحجز بيتمدد لوحده)"
