@@ -120,6 +120,28 @@ for tname in "${tnames[@]}"; do
 done
 
 echo "verified targets: ${#verified_targets[@]} (${verified_targets[*]:-none})"
+# Adel 18:20: fallback دائم — أي مصدر ميديا فشل (تحميل/رفع/تحقق) بنرفع الملفات على مرآة تليجرام
+# ونعدّها نسخة، بدل ما العملية تفشل كلها. الشرط الأساسي زي ما هو: مفيش تسجيل منشور قبل ما
+# يكتمل عدد النسخ المتحققة.
+if [ "${#verified_targets[@]}" -lt "$MIN_COPIES" ]; then
+  echo "fallback: need $MIN_COPIES verified copies, have ${#verified_targets[@]} - trying the telegram mirror"
+  while IFS='|' read -r fprov fname fcred fbase; do
+    [ "${fprov:-}" = telegram ] || continue
+    [ -n "${fname:-}" ] && [ -n "${fcred:-}" ] && [ -n "${fbase:-}" ] || continue
+    case " ${verified_targets[*]:-} " in *" $fname "*) continue ;; esac
+    if provider_disabled "$fname"; then echo "  fallback: $fname disabled, skipped"; continue; fi
+    rm -f "res/$fname.ok" "res/$fname.urls"
+    run_target "$fprov" "$fname" "$fcred" "$fbase" || true
+    if [ -f "res/$fname.ok" ]; then
+      verified_targets+=("$fname"); target_urls["$fname"]="$(cat "res/$fname.urls")"
+      echo "  fallback: $fname verified - now ${#verified_targets[@]} copies"
+    else
+      echo "  fallback: $fname did not verify"
+    fi
+    [ "${#verified_targets[@]}" -ge "$MIN_COPIES" ] && break
+  done <<< "$(ext_targets_effective)"
+  echo "verified targets after fallback: ${#verified_targets[@]} (${verified_targets[*]:-none})"
+fi
 if [ "${#verified_targets[@]}" -lt "$MIN_COPIES" ]; then
   pjstatus publish_ext failed verify_failed "النسخ الخارجية مش مكتملة أو فشلت في التحقق"
   echo "ABORT: need $MIN_COPIES verified copies, have ${#verified_targets[@]}. GitHub release untouched."
