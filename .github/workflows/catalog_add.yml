@@ -45,11 +45,10 @@ jobs:
           git add tools/catadd 2>/dev/null || true
           git diff --cached --quiet && { echo "backfill: nothing new"; exit 0; }
           git commit -qm "catadd: backfill docs from the releases (no Firestore)"
-          for i in 1 2 3; do
+          for i in 1 2 3 4 5; do
+            git pull --rebase --autostash -q "https://x:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" main >/dev/null 2>&1 || true
             git push -q "https://x:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" HEAD:main && exit 0
-            git fetch -q origin main || true
-            git rebase -q origin/main >/dev/null 2>&1 || git rebase --abort >/dev/null 2>&1 || true
-            sleep $((i * 3))
+            sleep $((i * 4))
           done
           echo "backfill commit not pushed"
       - name: collect publish records (release catadd)

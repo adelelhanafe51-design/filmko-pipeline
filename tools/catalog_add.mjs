@@ -7,7 +7,8 @@ import { sealEnc, sealDec } from './fs.mjs';
 const DIR = process.argv[2] || 'catadd', SITE = process.env.SITE || 'filmko-main', BASE = `https://${SITE}.web.app/cat/`, KEY = process.env.SEAL_KEY;
 const get = async (n) => { try { const r = await fetch(BASE + n + '?x=' + Date.now(), { headers: { 'Cache-Control': 'no-cache' } }); if (r.ok) return await r.json(); } catch {} return null; };
 const put = (n, o) => { const p = 'work/cat/' + n; fs.mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true }); fs.writeFileSync(p, JSON.stringify(o)); };
-const plainOf = (f) => Object.fromEntries(Object.entries(f || {}).map(([k, v]) => [k, 'stringValue' in v ? v.stringValue : 'booleanValue' in v ? v.booleanValue : 'integerValue' in v ? Number(v.integerValue) : null]));
+const plainOf = (f) => Object.fromEntries(Object.entries(f || {}).map(([k, v]) => [k,
+  v && typeof v === 'object' ? ('stringValue' in v ? v.stringValue : 'booleanValue' in v ? v.booleanValue : 'integerValue' in v ? Number(v.integerValue) : null) : v]));
 const adds = fs.existsSync(DIR) ? fs.readdirSync(DIR).filter((f) => /^catadd-.*\.json$/.test(f)).map((f) => JSON.parse(fs.readFileSync(`${DIR}/${f}`, 'utf8'))) : [];
 if (!adds.length && !process.env.REORDER) { console.log('no catadd files: nothing to do'); process.exit(0); }
 if (!KEY) { console.error('SEAL_KEY missing'); process.exit(1); }
