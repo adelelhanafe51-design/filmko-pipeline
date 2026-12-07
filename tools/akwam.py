@@ -962,6 +962,31 @@ def _pick():
 _BATCH = []                      # Adel 19:20 (7 Dec): تجميع عناصر في تشغيلة واحدة بدل تشغيلة لكل عنصر
 BATCH_N = int(float(os.environ.get("BATCH_N", "20")))
 BATCH_MAX_LIVE = int(float(os.environ.get("BATCH_MAX_LIVE", "3")))
+SINGLE_CAP = int(float(os.environ.get("SINGLE_CAP", "2")))   # عنصر-واحد شغال لكل حساب (Adel 20:57)
+
+# اسم الدفعة "fetch batch manual" واسم العنصر "fetch <id>" — أي حاجة تانية مش من التشغيلات دي
+_SINGLE_RE = re.compile(r"^fetch [0-9A-Za-z_-]+$")
+
+
+def _active_counts(repo, tok):
+    """(دفعات حية, عنصر-واحد حي) على الحساب ده — queued + in_progress."""
+    nb = ns = 0
+    for st in ("in_progress", "queued"):
+        u = "https://api.github.com/repos/%s/actions/runs?status=%s&per_page=100" % (repo, st)
+        try:
+            r = urllib.request.Request(u, headers={"Authorization": "Bearer " + tok,
+                                                  "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(r, timeout=30) as f:
+                d = json.loads(f.read().decode())
+        except Exception:
+            return nb, ns
+        for x in d.get("workflow_runs", []):
+            nm = x.get("name") or ""
+            if nm.startswith("fetch batch"):
+                nb += 1
+            elif _SINGLE_RE.match(nm):
+                ns += 1
+    return nb, ns
 
 
 def _batch_live():
@@ -1029,12 +1054,14 @@ def dispatch(item_id, url, referer="", doc_path=""):
         ins["referer"] = q(referer)      # سيرفرات الملفات بترفض من غير Referer
     body = json.dumps({"ref": "main", "inputs": ins}).encode()
     trepo, ttok = _pick()
-    # سقف التشغيلات المتزامنة: الـfetch الطويل كان بياخد كل الـslots فالشرائح عمرها ما بتلاقي مكان،
-    # والترميز وقف 78 دقيقة (آخر encode-seg 04:29). فوق السقف العمل بيستنى الدورة الجاية بدل ما يزاحم.
-    cap = int(os.environ.get("FETCH_CAP", "2"))   # خُفّض لـ2 لحد ما الترميز يرجع يشتغل
-    inflight = sum(v for v in _LOAD.values())
-    if inflight >= cap:
-        log("    = fetch cap: %d in flight (cap %d) - %s waits for the next cycle" % (inflight, cap, item_id))
+    # Adel 20:57 (7 Dec): الأولوية للدفعات. تشغيلة عنصر-واحد ما تتنفذش لو فيه دفعة حية على نفس الحساب،
+    # وبحد أقصى 2 عنصر-واحد لكل حساب (3 دفعات + 2 عنصر-واحد = 5 من 20 سلوت، والباقي للترميز والنشر والكتالوج).
+    nb, ns = _active_counts(trepo, ttok)
+    if nb >= 1:
+        log("    = single deferred: %d batch live on %s - %s waits" % (nb, trepo, item_id))
+        return False
+    if ns >= SINGLE_CAP:
+        log("    = single deferred: %d singles live on %s (cap %d) - %s waits" % (ns, trepo, SINGLE_CAP, item_id))
         return False
     u = "https://api.github.com/repos/%s/actions/workflows/fetch.yml/dispatches" % trepo
     r = urllib.request.Request(u, data=body, method="POST",
