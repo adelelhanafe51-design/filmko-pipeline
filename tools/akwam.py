@@ -762,7 +762,7 @@ def dispatched_before(item_id):
         except Exception:
             continue
         if repo not in _LOAD:
-            _LOAD[repo] = sum(1 for x in runs if x.get("status") != "completed")
+            _LOAD[repo] = sum(1 for x in runs if x.get("status") == "in_progress")
         if any((x.get("display_title") or "") == "fetch " + item_id for x in runs):
             return True
     return False
@@ -848,7 +848,7 @@ def _live_dispatched(item_id):
         except Exception:
             continue
         if repo not in _LOAD:
-            _LOAD[repo] = sum(1 for x in runs if x.get("status") != "completed")
+            _LOAD[repo] = sum(1 for x in runs if x.get("status") == "in_progress")
         if any((x.get("display_title") or "") == "fetch " + item_id and x.get("status") != "completed" for x in runs):
             return True
     return False
@@ -867,7 +867,7 @@ def _pick():
     for repo, tok in _accts():
         if repo not in _LOAD:
             try:
-                _LOAD[repo] = sum(1 for x in _runs(repo, tok, 100) if x.get("status") != "completed")
+                _LOAD[repo] = sum(1 for x in _runs(repo, tok, 100) if x.get("status") == "in_progress")
             except Exception:
                 continue
         if best is None or _LOAD[repo] < _LOAD[best[0]]:
