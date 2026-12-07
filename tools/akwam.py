@@ -852,7 +852,7 @@ def gh_claim(item_id):
                 at = int(json.loads(base64.b64decode(d.get("content") or "").decode()).get("at") or 0)
             except Exception:
                 at = 0
-            ttl = int(float(os.environ.get("CLAIM_TTL_H", "6")) * 3600)
+            ttl = int(float(os.environ.get("CLAIM_TTL_H", "2")) * 3600)
             if at and time.time() - at < ttl:
                 return False
             payload2 = json.dumps({"message": "reclaim " + item_id, "sha": d.get("sha"),

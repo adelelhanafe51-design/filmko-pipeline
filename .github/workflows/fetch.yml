@@ -62,7 +62,8 @@ concurrency:
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    # Adel 17:35 (7 Dec): أي وظيفة تعدّي ساعة تتقتل وتتحسب فاشلة - الوظيفة المتعلقة بتقفل مكان من العشرين.
+    timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
       URL: ${{ inputs.url }}
