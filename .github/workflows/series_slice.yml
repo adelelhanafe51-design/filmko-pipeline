@@ -73,6 +73,8 @@ jobs:
       MAX_PAGES: "1"
       FETCH_CAP: "6"
       BUDGET: ${{ inputs.budget }}
+      A: ${{ matrix.range[0] }}
+      B: ${{ matrix.range[1] }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -80,12 +82,8 @@ jobs:
           python-version: "3.12"
       - name: guard, one series page at a time
         shell: bash
-        env:
-          RANGE: ${{ toJson(matrix.range) }}
         run: |
           set +e
-          A=$(printf '%s' "$RANGE" | tr -d '[] ' | cut -d, -f1)
-          B=$(printf '%s' "$RANGE" | tr -d '[] ' | cut -d, -f2)
           echo "slice lines $A-$B"
           bash tools/accts.sh || true
           t0=$(date +%s); n=0; ok=0; bad=0
@@ -114,7 +112,7 @@ jobs:
           git config user.name bot; git config user.email bot@users.noreply.github.com
           git add state/srckeys.tsv state/skipped.tsv tools/redo_queue.tsv state/queue.tsv 2>/dev/null || true
           if ! git diff --cached --quiet; then
-            git commit -qm "series-slice $RANGE: ledgers + queue" || true
+            git commit -qm "series-slice $A-$B: ledgers + queue" || true
             for i in 1 2 3; do
               git fetch -q origin main || true
               git rebase -q origin/main >/dev/null 2>&1 || git rebase --abort >/dev/null 2>&1 || true
