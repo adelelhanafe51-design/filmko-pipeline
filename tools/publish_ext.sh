@@ -466,7 +466,10 @@ if [ "$catadd_ok" = 1 ]; then
   done
   rm -f catadd-back.json
   [ "$catadd_ok" = 2 ] || echo "WARN: catadd-$ID.json uploaded but the read-back shows no mirror url"
-  gh workflow run catalog_add.yml -R "$CATADD_REPO" >/dev/null 2>&1 || true
+  # Adel 00:09: الكتالوج يتحدث في نفس دورة النشر، من غير انتظار run تاني واقف في نفس الـgroup.
+  # catalog_add_now.yml هو المسار اللي بيضيف ويطابق ويـdeploy ويعمل self-heal بنفسه.
+  gh workflow run catalog_add_now.yml -R "$CATADD_REPO" -f deploy=true -f selftest=false >/dev/null 2>&1 \
+    || gh workflow run catalog_add.yml -R "$CATADD_REPO" >/dev/null 2>&1 || true
 fi
 # structural guard (Adel 02:35): a work counts as published only when BOTH sides hold it. Firestore was written above; if the static feed upload failed, stop BEFORE moved.txt so the work is retried (redo queue) and never exists on one side only.
 if [ "$catadd_need" = 1 ] && [ "$catadd_ok" != 1 ] && [ "$catadd_ok" != 2 ]; then echo "ABORT: static catalog feed for $ID not uploaded - not marking it moved/published; it will be retried"; exit 1; fi
