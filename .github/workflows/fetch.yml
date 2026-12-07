@@ -450,7 +450,7 @@ jobs:
             case "$VB" in ''|*[!0-9]*) VB=99999999 ;; esac
             case "$VL" in ''|*[!0-9]*) VL=99 ;; esac
             FIT1080=0; if { [ "$SRC_DUR" -gt 0 ] && [ $(( (VB + 128000) * SRC_DUR / 8 )) -gt 1900000000 ]; } || [ "${PAR_TEST:-}" = 1 ]; then FIT1080=1; echo "1080 remux would exceed ~1.9GB: encoding 1080 once at a fitted bitrate (no wasted remux)"; fi
-            if [ "$FIT1080" = 1 ] && [ "$USE_SEG" != 1 ]; then
+            if [ "$FIT1080" = 1 ] && [ "$USE_SEG" != 1 ] && [ "${DEFER_SMALL:-0}" != 1 ]; then
               # ثاني runner بيعمل 1080 بالتوازي مع الجودات الصغيرة (الرابط ما بيتبعتش كمدخل لو جاي من الطابور المختوم)
               pargs=(-f id="$VID" -f tag="$TAG" -f referer="${REFERER:-}")
               if [ -n "${IN_URL:-}" ]; then pargs+=(-f url="$IN_URL"); else pargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
