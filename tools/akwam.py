@@ -1492,7 +1492,7 @@ def take(info, sec):
         return "none"
     # أعلى جودة = أكبر ملف حقيقي بيفتح. الحجم هو الإشارة الأصدق (بعض السيرفرات بتحط الجودة
     # في الاسم وبعضها لأ)، وترتيب الجودة بيكسر التعادل.
-    dls = sorted(info["dls"], key=lambda d: -d["size_mb"])[:5]
+    dls = sorted(info["dls"], key=lambda d: -d["size_mb"])[: (2 if os.environ.get("META_FAST") == "1" else 5)]
     best, link, size = None, "", 0
     for d in dls:
         l = direct_link(d["page"], info["url"])
@@ -1704,6 +1704,43 @@ def main():
             retry_tmdb()      # عناوين ناقصة بيانات TMDb: محاولة تلقائية في كل تشغيلة، من أي حارس
         except Exception as e:
             log("! إعادة TMDb:", str(e)[:80])
+
+    if MODE == "meta":
+        # ميتا جاهزة (صفحة العمل محلولة سلفًا: عنوان/سنة/نوع/صفحات التحميل) — الحارس بيقرا السطر
+        # ويكمّل على طول لاختيار أعلى جودة وTMDb والكتالوج والطابور، من غير ما ينزّل صفحة العمل.
+        path = os.environ.get("META_FILE") or "tools/items_meta.tsv"
+        A = int(os.environ.get("SLICE_A") or 0); B = int(os.environ.get("SLICE_B") or 0)
+        SECMAP = {"ar_movies": "am", "en_movies": "fm", "ar_series": "as", "en_series": "fs"}
+        rows = [l.rstrip("\n").split("\t") for l in open(path, encoding="utf-8") if l.strip()]
+        body = rows[1:]
+        if A > 0:
+            body = body[A - 1:B] if B else body[A - 1:]
+        t0 = time.time(); budget = int(os.environ.get("BUDGET_MIN") or 60) * 60
+        cnt = {"new": 0, "dup": 0, "dead": 0, "none": 0}
+        log("META start rows=%d slice=%s-%s" % (len(body), A or "-", B or "-"))
+        for f in body:
+            if time.time() - t0 > budget:
+                log("BUDGET_REACHED after", sum(cnt.values()), "works")
+                break
+            url = f[0] if f else ""
+            title = f[1] if len(f) > 1 else ""
+            year = f[2] if len(f) > 2 else ""
+            kind = f[3] if len(f) > 3 else "movie"
+            secname = f[5] if len(f) > 5 else ""
+            sec = SECMAP.get(secname) or ("as" if kind == "series" else "am")
+            try:
+                dls = json.loads(f[4]) if len(f) > 4 and f[4] else []
+            except Exception:
+                dls = []
+            info = {"url": url, "title": title, "year": year, "kind": kind, "dls": dls}
+            try:
+                r = take(info, sec)
+            except Exception as e:
+                log("! META error", title, str(e)[:120]); r = "none"
+            cnt[r if r in cnt else "none"] += 1
+            log("META", r, "|", title, year, sec, "dls=%d" % len(dls))
+        log("META_END", json.dumps(cnt, ensure_ascii=False))
+        return 0
 
     if MODE == "repair":
         # ONLY_URL = "<titleId>|<TMDb search name>|<year or empty>" : يصلّح مستند مسلسل اتنشر ناقص (TMDb كامل + قسم من TMDb + اسم كامل + حلقات من غير اسم مكرر)
