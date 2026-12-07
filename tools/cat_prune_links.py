@@ -49,6 +49,9 @@ def vm_keys(key, q):
 
 
 def bytes_ok(u):
+    """True = البايتات بترد. False = الملف مش موجود بشكل قاطع (404/410). None = الفحص نفسه فشل.
+    Adel 00:56: قبل كده أي خطأ (429/timeout/403) كان بيترجع False فالحلقة السليمة بتتمسح.
+    دلوقتي الحذف بيحصل بس على False القاطع، وأي None معناه «مش عارف» = نسيبها."""
     if u.startswith("tg://"):
         # نسخة تيليجرام: التطبيق بيشغّلها بنفسه، مفيش بايتات نختبرها بيها هنا
         return True
@@ -56,8 +59,17 @@ def bytes_ok(u):
         rq = urllib.request.Request(u, headers={"User-Agent": "x", "Range": "bytes=0-1023"})
         with urllib.request.urlopen(rq, timeout=25) as r:
             return r.status in (200, 206) and len(r.read(64)) > 0
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 410):
+            return False
+        return None
     except Exception:
-        return False
+        return None
+
+
+def alive(u):
+    """نسيب الحلقة إلا لو الفحص أثبت إن الملف مش موجود."""
+    return bytes_ok(u) is not False
 
 
 _VMCACHE = {}
@@ -116,14 +128,14 @@ def main():
                 for k in vm_keys(key, q):
                     urls += vm.get(k) or []
                 for u in urls[:1]:
-                    if bytes_ok(u):
+                    if alive(u):
                         ok = True
                         break
                 if not ok:
                     prefix = key.rsplit("-" + q, 1)[0]
                     tag = "v-" + prefix
                     if tag in tags:
-                        if bytes_ok("https://github.com/%s/releases/download/%s/%s" % (tags[tag], tag, fname)):
+                        if alive("https://github.com/%s/releases/download/%s/%s" % (tags[tag], tag, fname)):
                             ok = True
                 if ok:
                     break
@@ -155,11 +167,11 @@ def main():
                 for k in vm_keys(key, q):
                     urls += vm.get(k) or []
                 for u in urls[:1]:
-                    if bytes_ok(u):
+                    if alive(u):
                         return True
                 prefix = key.rsplit("-" + q, 1)[0]
                 tg = "v-" + prefix
-                if tg in tags and bytes_ok("https://github.com/%s/releases/download/%s/%s" % (tags[tg], tg, fname)):
+                if tg in tags and alive("https://github.com/%s/releases/download/%s/%s" % (tags[tg], tg, fname)):
                     return True
             return False
         existing = [e for e in existing if _ok(e)]
