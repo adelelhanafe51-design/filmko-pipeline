@@ -768,8 +768,43 @@ def dispatched_before(item_id):
     return False
 
 
+_TAGS = {"at": 0.0, "set": set()}
+
+
+def _tag_set():
+    """كل إصدارات الفليت مرة واحدة (صفحات قليلة) — الفحص لكل عنصر بقى lookup مش 5 طلبات.
+    كده توكنات الحسابات ما تخلصش من كتر الفحص (كانت بتضرب 5000/ساعة وتوقف الفيد)."""
+    if _TAGS["set"] and time.time() - _TAGS["at"] < 600:
+        return _TAGS["set"]
+    out = set()
+    for repo, tok in _accts():
+        for page in range(1, 41):
+            u = "https://api.github.com/repos/%s/releases?per_page=100&page=%d" % (repo, page)
+            try:
+                r = urllib.request.Request(u, headers={"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"})
+                with urllib.request.urlopen(r, timeout=30) as f:
+                    arr = json.loads(f.read().decode())
+            except Exception:
+                break
+            if not arr:
+                break
+            for x in arr:
+                t = x.get("tag_name") or ""
+                if t:
+                    out.add(t)
+            if len(arr) < 100:
+                break
+    if out:
+        _TAGS["set"] = out
+        _TAGS["at"] = time.time()
+    return _TAGS["set"]
+
+
 def _rel_tag_any(tag):
-    """الإصدار موجود في أي حساب من الفليت؟ (مش ريبو الحارس بس) — أي خطأ غير 404 = نعتبره موجود"""
+    """الإصدار موجود في أي حساب من الفليت؟"""
+    ts = _tag_set()
+    if ts:
+        return tag in ts
     for repo, tok in _accts():
         u = "https://api.github.com/repos/%s/releases/tags/%s" % (repo, tag)
         try:
