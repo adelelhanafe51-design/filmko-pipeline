@@ -339,12 +339,87 @@ def cfg_mirror(c):
             log("  ! cfg mirror", str(e)[:60])
 
 
+# ---------------------------------------------------------------- الطلب بالاسم (مستودع، مش فايربيز)
+# التطبيق بيكتب config/akwam في فايربيز؛ لما فايربيز تقع (429) الطلب بيتخزن هنا في المستودع،
+# والحارس بيقرا منه الأول. الاتنين بيتكتبوا مع بعض لما فايربيز شغالة.
+NAME_REQ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "name_req.json")
+NAME_SEARCH_TTL = int(os.environ.get("NAME_SEARCH_TTL") or 1800)     # 30 دقيقة وبعدها الحالة النهائية فشل
+NAME_PICK_TTL = int(os.environ.get("NAME_PICK_TTL") or 86400)        # 24 ساعة للاختيار
+
+
+def name_req_get():
+    try:
+        d = json.load(open(NAME_REQ, encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def name_req_put(**kw):
+    d = name_req_get()
+    d.update(kw)
+    d["at"] = int(time.time() * 1000)
+    try:
+        tmp = NAME_REQ + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=0, sort_keys=True)
+        os.replace(tmp, NAME_REQ)
+        log("name_req: كتبت الحالة", d.get("state"), "لـ", (d.get("req") or "")[:40])
+    except Exception as e:
+        log("  ! name_req write", str(e)[:60])
+
+
+def name_timeout():
+    """الحارس بالاسم ما يعلّقش على "بيدور": أي طلب عدّى مهلته بيتقفل بحالة نهائية وسبب."""
+    d = name_req_get()
+    st = str(d.get("state") or "")
+    at = int(d.get("at") or 0)
+    if not st or not at:
+        return d
+    age = time.time() - at / 1000.0
+    if st in ("search", "running") and age > NAME_SEARCH_TTL:
+        name_req_put(state="failed", note="انتهت المهلة (%d دقيقة) قبل ما الكروت تجهز — ابعت الاسم تاني" % (age // 60))
+        cfg_set(nameState="failed", lastNote="انتهت مهلة البحث بالاسم")
+        return name_req_get()
+    if st == "pick" and age > NAME_PICK_TTL:
+        name_req_put(state="failed", note="مفيش اختيار من الكروت خلال 24 ساعة")
+        cfg_set(nameState="failed", lastNote="مفيش اختيار من الكروت خلال 24 ساعة")
+        return name_req_get()
+    return d
+
+
+def name_match(req, title):
+    """نسبة التشابه + السبب اللي بيتعرض في الكارت قبل النشر."""
+    import difflib
+    a = norm(req)
+    b = norm(title or "")
+    if not b:
+        return 0, "من غير اسم"
+    if a and a == b:
+        return 100, "الاسم مطابق"
+    r = int(round(difflib.SequenceMatcher(None, a, b).ratio() * 100))
+    if a and (a in b or b in a):
+        r = max(r, 90)
+        return r, "الاسم جوه الاسم"
+    return r, "أقرب اسم"
+
+
 def cfg():
     """إعدادات الحراس. لو المستند مش موجود بنعمله بقيم آمنة (الحارس واقف)، ولو الكتابة
     فشلت بنكمل بالقيم الافتراضية بدل ما الحراس يقفوا من غير سبب."""
     c = fs_get_fields("config/akwam")
     if c:
         cfg_mirror(c)
+        _nr = name_req_get()
+        if _nr.get("req"):
+            c["nameReq"] = _nr.get("req")
+            c["nameOn"] = True
+            if _nr.get("state"):
+                c["nameState"] = _nr.get("state")
+            if _nr.get("tmdb"):
+                c["nameTmdb"] = _nr.get("tmdb")
+            if _nr.get("cards"):
+                c["nameCards"] = json.dumps(_nr.get("cards"), ensure_ascii=False)
         return c
     if LAST_FS_CODE[0] != 404:
         # قراءة فشلت بخطأ مؤقت (مش "المستند مش موجود"): ممنوع نكتب القيم الافتراضية فوق إعدادات المستخدم
@@ -378,6 +453,22 @@ def cfg():
 
 def cfg_set(**kw):
     fs_set("config/akwam", kw)
+    m = {}
+    if "nameReq" in kw:
+        m["req"] = kw["nameReq"]
+    if "nameState" in kw:
+        m["state"] = kw["nameState"]
+    if "nameTmdb" in kw:
+        m["tmdb"] = kw["nameTmdb"]
+    if "nameCards" in kw:
+        try:
+            m["cards"] = json.loads(kw["nameCards"])
+        except Exception:
+            pass
+    if "lastNote" in kw:
+        m["note"] = kw["lastNote"]
+    if m:
+        name_req_put(**m)
 
 
 # حالة الحارس اللي لازم تعيش من غير قراءة Firestore (قراءة 429): مؤشر الصفحات في المستودع نفسه
@@ -2009,6 +2100,17 @@ CUR_CFG = {}
 def main():
     global CUR_CFG
     c = cfg()
+    if MODE in ("card", "name", "cardfail"):
+        try:
+            _nr = name_timeout()
+            if _nr.get("state"):
+                c["nameState"] = _nr.get("state")
+            if _nr.get("req"):
+                c["nameReq"] = _nr.get("req")
+            if _nr.get("tmdb"):
+                c["nameTmdb"] = _nr.get("tmdb")
+        except Exception as e:
+            log("  ! name timeout", str(e)[:60])
     CUR_CFG = c if isinstance(c, dict) else {}
     if not c:
         log("config/akwam مش موجود")
@@ -2151,7 +2253,12 @@ def main():
             log("مفيش طلب بالاسم — كتبت حالة فشل عشان التطبيق ما يفضلش مستني")
             return 0
         cards = tmdb_candidates(req)
-        log("كروت TMDb للتأكيد:", len(cards))
+        for _c in cards:
+            _sc, _why = name_match(req, _c.get("name") or _c.get("title") or "")
+            _c["match"] = _sc
+            _c["why"] = _why
+        cards.sort(key=lambda x: -int(x.get("match") or 0))
+        log("كروت TMDb للتأكيد:", len(cards), [(c.get("name") or "")[:30] + " " + str(c.get("match")) + "%" for c in cards[:4]])
         cfg_set(nameCards=json.dumps(cards, ensure_ascii=False), nameState=("pick" if cards else "nocard"),
                 lastNote=("اختار العمل الصح من الكروت" if cards else "مالقيتش على TMDb: %s" % req))
         return 0
