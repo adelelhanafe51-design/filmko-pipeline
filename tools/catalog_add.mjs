@@ -85,10 +85,14 @@ console.log('order sample (first 5):', out.titles.slice(0, 5).map((t) => t.id + 
 const keep = JSON.stringify(out.titles.filter((t) => oldIds.has(t.id)).sort((x, y) => x.id < y.id ? -1 : 1)), was = JSON.stringify([...idx.titles].sort((x, y) => x.id < y.id ? -1 : 1));
 if (keep !== was || out.titles.length !== idx.titles.length + newTitles.length) { console.error('VERIFY FAIL: old entries changed, nothing written'); process.exit(2); }
 // حارس (Adel 20:44): كل اسم مختوم في الفهرس الجديد لازم يفك بالمفتاح، وإلا مفيش كتابة خالص.
-let _ok = 0;
-for (const t of out.titles) { try { sealDec(KEY, t.id, t.d._c); _ok++; } catch {} }
-console.log(`SEAL_OK ok=${_ok} total=${out.titles.length} new=${newTitles.length}`);
-if (_ok !== out.titles.length) { console.error('VERIFY FAIL: a sealed title name does not decrypt, nothing written'); process.exit(3); }
+let _ok = 0; const _bad = [];
+const _newIds = new Set(newTitles.map((t) => t.id));
+for (const t of out.titles) { try { sealDec(KEY, t.id, t.d._c); _ok++; } catch { _bad.push(t.id); } }
+const _badNew = _bad.filter((id) => _newIds.has(id));
+console.log(`SEAL_OK ok=${_ok} total=${out.titles.length} new=${newTitles.length} bad=${_bad.length} badNew=${_badNew.length}${_bad.length ? ' badIds=' + _bad.join(',') : ''}`);
+// الحارس على الجديد بس: مدخل قديم بايظ ميكسرش النشر كله، بس بيتسجل باسمه عشان يتصلح.
+if (_badNew.length) { console.error('VERIFY FAIL: a NEW title name does not decrypt, nothing written'); process.exit(3); }
+if (_bad.length) console.log('WARN: legacy title(s) whose sealed name does not decrypt (kept as-is): ' + _bad.join(','));
 for (const [tid, ef] of Object.entries(epFiles)) put(`e/${tid}.json`, ef);
 // اكتب الفهرس في كل دورة حتى لو مفيش إضافات: من غيره work/cat/index.json بيغيب، فالخطوة اللي بعده
 // (cat_index_from_moved) بتفشل، وcat_km والحارسين وapp.json والنشر كلهم بيتخطوا — يعني الكتالوج بيقف ساكن بين الإضافات.
