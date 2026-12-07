@@ -31,18 +31,20 @@ pjstatus() { # stage state [reason] [reasonAr]
   _pjs_token || { echo "pjstatus: auth failed (ignored)"; return 0; }
   local at; at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   local fields mask
-  fields="$(jq -n --arg s "$stage" --arg st "$state" --arg r "$reason" --arg ra "$reasonAr" --arg at "$at" --arg j "${JOB_ID:-}" --arg dp "${DOC_PATH:-}" --arg cm "${COMMIT:-}" --arg sc "${SRC:-}" '{
+  fields="$(jq -n --arg s "$stage" --arg st "$state" --arg r "$reason" --arg ra "$reasonAr" --arg at "$at" --arg j "${JOB_ID:-}" --arg dp "${DOC_PATH:-}" --arg cm "${COMMIT:-}" --arg sc "${SRC:-}" --arg u "${SRC_URL:-}" '{
     stage:{stringValue:$s}, state:{stringValue:$st}, reason:{stringValue:$r},
     reasonAr:{stringValue:$ra}, at:{timestampValue:$at}}
     + (if $j != "" then {jobId:{stringValue:$j}} else {} end)
     + (if $dp != "" then {docPath:{stringValue:$dp}} else {} end)
     + (if $cm != "" then {commit:{stringValue:$cm}} else {} end)
-    + (if $sc != "" then {src:{stringValue:$sc}} else {} end)')"
+    + (if $sc != "" then {src:{stringValue:$sc}} else {} end)
+    + (if $u != "" then {url:{stringValue:$u}} else {} end)')"
   mask='updateMask.fieldPaths=stage&updateMask.fieldPaths=state&updateMask.fieldPaths=reason&updateMask.fieldPaths=reasonAr&updateMask.fieldPaths=at'
   [ -n "${JOB_ID:-}" ] && mask="$mask&updateMask.fieldPaths=jobId"
   [ -n "${DOC_PATH:-}" ] && mask="$mask&updateMask.fieldPaths=docPath"
   [ -n "${COMMIT:-}" ] && mask="$mask&updateMask.fieldPaths=commit"
   [ -n "${SRC:-}" ] && mask="$mask&updateMask.fieldPaths=src"
+  [ -n "${SRC_URL:-}" ] && mask="$mask&updateMask.fieldPaths=url"
   curl -sf --connect-timeout 8 --max-time 25 -X PATCH \
     "https://firestore.googleapis.com/v1/projects/$PJS_PROJECT/databases/(default)/documents/pjstatus/$id?$mask" \
     -H "Authorization: Bearer $_PJS_TOK" -H 'Content-Type: application/json' \

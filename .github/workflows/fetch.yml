@@ -114,6 +114,9 @@ jobs:
           isfull() { [ "$(jq -r --arg k "$1" '.targets[$k].full // false' /tmp/st.json 2>/dev/null)" = "true" ]; }
           printf '%s' "$VID" | grep -Eq '^[a-z0-9]+$' || { echo "bad id"; exit 1; }
           ID="$VID"
+          # اللينك اللي بدأنا منه بيتسجل في pjstatus عشان إعادة التعبئة من الفاشلين تبقى ممكنة
+          export SRC_URL="${IN_URL:-}"
+          if [ -n "${URL:-}" ]; then export SRC_URL="$URL"; fi
           # بصمة مبهمة للمعرّف: هي اللي بتظهر في عنوان تشغيلات الشرائح، مش المعرّف ولا الاسم
           TAG="$(printf '%s' "$VID" | sha256sum | cut -c1-10)"
           . tools/pjstatus.sh
@@ -233,7 +236,7 @@ jobs:
             if src_is_page "$URL"; then
               echo "akwam page: resolving a fresh direct link at download time"
               local f; f="$(src_direct "$URL" "${REFERER:-https://akwam.ss/}")"
-              if [ -n "$f" ]; then echo "fresh link: $(printf '%s' "$f" | cut -c1-90)"; URL="$f"
+              if [ -n "$f" ]; then echo "fresh link: $(printf '%s' "$f" | cut -c1-90)"; URL="$f"; export SRC_URL="$f"
               else echo "no fresh link on that page, continuing with the url as given"; fi
             fi
           }
@@ -421,7 +424,10 @@ jobs:
             [ "$SRC_DUR" -gt 0 ] && [ "$d" -gt 0 ] && [ $(( (d - SRC_DUR) * (d - SRC_DUR) * 2500 )) -le $(( SRC_DUR * SRC_DUR )) ]
           }
           PAR1080=0; FIT1080=0
-          USE_SEG=0; { [ "${SRC_DUR:-0}" -ge 1200 ] || { [ "${PRIO:-0}" = 1 ] && [ "${SRC_DUR:-0}" -ge 600 ]; } || { [ "${PAR_TEST:-}" = 1 ] && [ "${SRC_DUR:-0}" -ge 20 ]; }; } && USE_SEG=1
+          # الفيلم بيتعمل على مكنة واحدة من أوله لآخره. التقسيم التلقائي للأفلام الطويلة اتشال:
+          # كان بيحاول يقطّع ~12 دقيقة وبعدها يرجع للمكنة الواحدة، فكان بيضيع وقت من غير فايدة.
+          USE_SEG=0
+          if [ "${PAR_TEST:-}" = 1 ] && [ "${SRC_DUR:-0}" -ge 20 ]; then USE_SEG=1; fi
           # resumed after a detached dispatch: always take the slice path (the plan lives in det-<id>)
           RESUMED=0; if gh release view "det-$VID" >/dev/null 2>&1; then USE_SEG=1; RESUMED=1; fi
           case " $QS " in *" 1080 "*)
