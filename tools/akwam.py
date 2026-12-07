@@ -1035,13 +1035,13 @@ def _flush_batch():
         return False
 
 
-def dispatch(item_id, url, referer="", doc_path=""):
+def dispatch(item_id, url, referer="", doc_path="", sec=""):
     if DRY:
         log("    [dry] dispatch", item_id, url[:70], doc_path)
         return True
     if BATCH_N > 1 and not doc_path and not PRIO:
         _BATCH.append((item_id, url))
-        log("    + batch", len(_BATCH), "/", BATCH_N, item_id)
+        log("    + batch", len(_BATCH), "/", BATCH_N, item_id, "[%s]" % (SEC_AR.get(sec) or sec or "?"))
         if len(_BATCH) >= BATCH_N:
             _flush_batch()
         return True
@@ -1072,7 +1072,7 @@ def dispatch(item_id, url, referer="", doc_path=""):
             ok = f.status in (200, 204)
             if ok:
                 _LOAD[trepo] = _LOAD.get(trepo, 0) + 1
-                log("    dispatched on", trepo, "(load now %d)" % _LOAD[trepo])
+                log("    dispatched on", trepo, "(load now %d)" % _LOAD[trepo], "[%s]" % (SEC_AR.get(sec) or sec or "?"))
             return ok
     except Exception as e:
         log("    ! dispatch failed", e)
@@ -1661,7 +1661,7 @@ def take_series(info, sec):
             break
         # مستند الحلقة مايتكتبش هنا: كان بيعمل سجل في الكتالوج قبل ما الفيديو ينزل،
         # فالمستخدم يشوف "لسه هتنزل" والضغط مايعملش حاجة. بيتكتب وقت النشر (publish_ext).
-        if not dispatch(ep_id, best["page"], e["url"], doc_path=doc):
+        if not dispatch(ep_id, best["page"], e["url"], doc_path=doc, sec=sec):
             fs_unclaim(ep_id)
             break
         fs_set(epath, {"epId": ep_id, "title": item_id, "at": int(time.time() * 1000)}, merge=False)
@@ -1670,7 +1670,7 @@ def take_series(info, sec):
     fs_set("catalog/" + k, {"title": info["title"], "year": info["year"], "kind": info["kind"],
                             "src": sec, "page": info["url"], "eps": len(eps), "tmdb": int(meta.get("tmdb") or 0) if meta else 0, "noTmdb": (not meta) or bool(meta.get("srcMeta")),
                             "at": int(time.time() * 1000), "state": "queued"}, merge=False)
-    log("   + مسلسل:", info["title"], "— على المصدر", len(eps), "حلقة، موجودة عندنا", have, "، ناقصة وهتتنزل", n_new)
+    log("   + مسلسل:", info["title"], "[%s]" % (SEC_AR.get(sec) or sec), "— على المصدر", len(eps), "حلقة، موجودة عندنا", have, "، ناقصة وهتتنزل", n_new)
     return "new" if n_new else "dup"
 
 
@@ -1817,7 +1817,7 @@ def take(info, sec):
         log("   ! TMDb ما رجّعش بيانات لـ", info["title"], "- هيتنشر بالاسم بس")
         applog("nodata-" + item_id, "نُشر بدون بيانات TMDb - %s" % info["title"])
     make_title(item_id, info, meta, sec)
-    if not dispatch(item_id, best["page"], info["url"]):
+    if not dispatch(item_id, best["page"], info["url"], sec=sec):
         fs_unclaim(k)
         if RO[0]:
             fs_del("catalog/" + k)
@@ -1830,7 +1830,7 @@ def take(info, sec):
     if spath and ident:
         fs_set(spath, {"src": src, "ident": ident, "titleId": item_id,
                        "name": info["title"], "at": int(time.time() * 1000)})
-    log("   + اتاخد:", info["title"], info["year"], "—", round(size / 1048576), "MB —", link[:60])
+    log("   + اتاخد:", info["title"], "[%s]" % (SEC_AR.get(sec) or sec), info["year"], "—", round(size / 1048576), "MB —", link[:60])
     return "new"
 
 
@@ -1924,7 +1924,7 @@ def take_generic(page_url, sig, sec):
         log("   ! TMDb ما رجّعش بيانات لـ", info["title"], "- هيتنشر بالاسم بس، بدون بوستر/وصف/تقييم/كاست")
         applog("nodata-ak" + k[:10], "نُشر بدون بيانات TMDb - %s" % info["title"])
     make_title("ak" + k[:10], info, gmeta, sec)
-    if not dispatch("ak" + k[:10], link, page_url):
+    if not dispatch("ak" + k[:10], link, page_url, sec=sec):
         fs_unclaim(k)
         return "err"
     if gident:
@@ -1961,7 +1961,19 @@ def preflight(c):
         st["gh"] = "no token"
     log("فحص ذاتي:", json.dumps(st, ensure_ascii=False))
     if st.get("db") != "ok" and not DRY:
-        log("تحذير: القاعدة مش بتكتب — الكتالوج مش هيتمسك، فممكن يتكرر. مش هكمّل من غير كتالوج.")
+        # فايربيز 429 / الكتابة واقفة: الشغل يكمّل بوضع static. منع التكرار من الكتالوج الثابت
+        # /cat (index + e/<id>) + state/srckeys.tsv + البذرة tools/cat_seed_auto.json،
+        # والحالة (مؤشر الصفحات) بتتكتب في tools/akwam_state.json في المستودع.
+        # مفيش حاجة تستنى حاجة: الحارس ما يقفش عشان الكتابة واقفة.
+        try:
+            seen = cat_seen_keys()
+        except Exception:
+            seen = set()
+        if len(seen) >= 100:
+            st["mode"] = "static (db down: /cat + srckeys + seed)"
+            log("وضع static: القاعدة واقفة — بكمل. منع التكرار من الكتالوج الثابت (%d عنوان) + srckeys + البذرة" % len(seen))
+            return True
+        log("تحذير: القاعدة مش بتكتب والكتالوج الثابت مش مقروء — مش هكمّل من غير كتالوج.")
         return False
     return True
 
