@@ -98,8 +98,13 @@ def main():
                 tid = tag[2:]
                 dst = os.path.join(OUT, tid + ".json")
                 if os.path.exists(dst):
-                    skipped += 1
-                    continue
+                    try:
+                        old = json.load(open(dst, encoding="utf-8"))
+                    except Exception:
+                        old = {}
+                    if old.get("tseed"):
+                        skipped += 1
+                        continue
                 assets = {a["name"]: a["id"] for a in r.get("assets", [])}
                 mirrors = {}
                 if tid + ".mirrors.json" in assets:
@@ -123,7 +128,8 @@ def main():
                 if quals:
                     fields["quality"] = max(quals) + "p"
                 nm, yr = name_of(tid)
-                doc = {"id": tid, "doc": "titles/" + tid, "title": nm,
+                doc = {"id": tid, "doc": "titles/" + tid, "title": tid,
+                       "tseed": {"id": tid, "name": nm, "year": yr, "type": "movie", "section": "ar_movie"},
                        "fields": fields, "vm": vm, "k": key_of(repo, tok, r, tid),
                        "ts": int(__import__("datetime").datetime.fromisoformat(
                            r["created_at"].replace("Z", "+00:00")).timestamp()),
