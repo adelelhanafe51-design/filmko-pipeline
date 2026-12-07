@@ -22,7 +22,12 @@ for _g in _CAT_GLOBS:
 cfg["headers"]=hd
 api("PATCH",f"{nv}?updateMask=config",{"config":cfg})
 pf=api("POST",nv+":populateFiles",{"files":files}); url=pf.get("uploadUrl")
-for h in pf.get("uploadRequiredHashes") or []:
+_hs=pf.get("uploadRequiredHashes") or []
+def _up(h):
     rq=urllib.request.Request(f"{url}/{h}",data=blobs[h],method="POST",headers={"Authorization":"Bearer "+tok,"Content-Type":"application/octet-stream"}); urllib.request.urlopen(rq,timeout=120)
+import concurrent.futures as _cf
+with _cf.ThreadPoolExecutor(max_workers=8) as _ex:
+    list(_ex.map(_up, _hs))
+print("uploaded", len(_hs), "of", len(files), "files")
 api("PATCH",f"{nv}?updateMask=status",{"status":"FINALIZED"})
 print("released",api("POST",f"sites/{site}/releases?versionName={nv}",{}).get("name"),"files",len(files),"bytes",sum(len(b) for b in blobs.values()))

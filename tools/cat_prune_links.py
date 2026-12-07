@@ -40,13 +40,50 @@ def tag_index():
     return tags
 
 
+def vm_keys(key, q):
+    """ملف التشغيل اسمه <id>-<q>.flk وخريطة المرايا مفتاحها <id>_<q> — الاتنين لازم يتجربوا."""
+    out = [key]
+    if key.endswith("-" + q):
+        out.append(key[: -len(q) - 1] + "_" + q)
+    return out
+
+
 def bytes_ok(u):
+    if u.startswith("tg://"):
+        # نسخة تيليجرام: التطبيق بيشغّلها بنفسه، مفيش بايتات نختبرها بيها هنا
+        return True
     try:
         rq = urllib.request.Request(u, headers={"User-Agent": "x", "Range": "bytes=0-1023"})
         with urllib.request.urlopen(rq, timeout=25) as r:
             return r.status in (200, 206) and len(r.read(64)) > 0
     except Exception:
         return False
+
+
+_VMCACHE = {}
+
+
+def load_vm(wid):
+    """خريطة المرايا بتاعة العمل نفسه (الحلقة أو الفيلم). ملف m باسم الـwid، مش باسم العنوان:
+    خريطة العنوان بتغطي أول حلقة بس، وده اللي كان بيخلي كل حلقة تانية تتحسب ميتة."""
+    if not wid:
+        return {}
+    if wid in _VMCACHE:
+        return _VMCACHE[wid]
+    vm = {}
+    local = os.path.join("work/cat/m", "%s.json" % wid)
+    if os.path.exists(local):
+        try:
+            vm = json.loads(open(local, encoding="utf-8").read()).get("vm") or {}
+        except Exception:
+            vm = {}
+    if not vm:
+        try:
+            vm = json.loads(get(BASE + "/m/%s.json" % wid)).get("vm") or {}
+        except Exception:
+            vm = {}
+    _VMCACHE[wid] = vm
+    return vm
 
 
 def main():
@@ -63,10 +100,6 @@ def main():
         except Exception:
             live = None
         eps = list((live or {}).get("eps") or [])
-        try:
-            vm = json.loads(get(BASE + "/m/%s.json" % tid[:12])).get("vm") or {}
-        except Exception:
-            vm = {}
         keep = []
         for e in eps:
             tot += 1
@@ -77,7 +110,12 @@ def main():
                     continue
                 fname = v.split("/")[-1]
                 key = fname.replace(".flk", "")
-                for u in (vm.get(key) or [])[:1]:
+                wid = v.split("flk://", 1)[1].split("/", 1)[0] if v.startswith("flk://") else ""
+                vm = load_vm(wid)
+                urls = []
+                for k in vm_keys(key, q):
+                    urls += vm.get(k) or []
+                for u in urls[:1]:
                     if bytes_ok(u):
                         ok = True
                         break
@@ -111,7 +149,12 @@ def main():
                     continue
                 fname = v.split("/")[-1]
                 key = fname.replace(".flk", "")
-                for u in (vm.get(key) or [])[:1]:
+                wid = v.split("flk://", 1)[1].split("/", 1)[0] if v.startswith("flk://") else ""
+                vm = load_vm(wid)
+                urls = []
+                for k in vm_keys(key, q):
+                    urls += vm.get(k) or []
+                for u in urls[:1]:
                     if bytes_ok(u):
                         return True
                 prefix = key.rsplit("-" + q, 1)[0]
