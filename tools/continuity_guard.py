@@ -20,7 +20,7 @@ import sys
 import urllib.error
 import urllib.request
 
-SINGLE = re.compile(r"^fetch [0-9A-Za-z_-]+$")
+SINGLE = re.compile(r"^fetch (?!batch$)[0-9A-Za-z_-]+$")   # "batch" نفسها alphanumeric — بنستثنيها صريح عشان الدفعات ما تتلغيش
 HUNG_MIN = int(os.environ.get("HUNG_MIN", "30"))
 RATE_FLOOR = int(os.environ.get("RATE_FLOOR", "10"))
 NOW = datetime.datetime.now(datetime.timezone.utc)
