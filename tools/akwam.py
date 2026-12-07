@@ -1534,6 +1534,15 @@ def take(info, sec):
             except Exception:
                 pass
         return "none"
+    # الترتيب مهم: الفحص الرخيص (اتبعت/منشور) قبل فحص اللينكات الغالي — العنصر اللي خلص
+    # مايكلفش ثواني فحص فيد كل دورة.
+    if _disp_blocked("ak" + k[:10]):
+        log("   = اتبعت قبل كده:", info["title"])
+        return "dup"
+    item_id = "ak" + k[:10]
+    if GH and REPO and _rel_published(item_id):
+        log("   = منشور بالفعل (إصدار v- موجود):", info["title"])
+        return "dup"
     # أعلى جودة = أكبر ملف حقيقي بيفتح. الحجم هو الإشارة الأصدق (بعض السيرفرات بتحط الجودة
     # في الاسم وبعضها لأ)، وترتيب الجودة بيكسر التعادل.
     dls = sorted(info["dls"], key=lambda d: -d["size_mb"])[: (2 if os.environ.get("META_FAST") == "1" else 5)]
@@ -1551,13 +1560,6 @@ def take(info, sec):
         if RO[0]:
             fs_del("catalog/" + k)
         return "dead"
-    if _disp_blocked("ak" + k[:10]):
-        log("   = اتبعت قبل كده:", info["title"])
-        return "dup"
-    item_id = "ak" + k[:10]
-    if GH and REPO and _rel_published(item_id):
-        log("   = منشور بالفعل (إصدار v- موجود):", info["title"])
-        return "dup"
     if not fs_claim(k):
         log("   = حارس تاني أخد نفس العمل في نفس اللحظة:", info["title"])
         return "dup"
