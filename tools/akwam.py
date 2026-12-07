@@ -868,10 +868,23 @@ def gh_claim(item_id):
                 log("  ! gh claim reclaim", str(e2)[:60])
                 return False
         log("  ! gh claim", e.code)
-        return True
+        # Adel 18:42 (7 Dec): الحجز لازم يمنع التصادم - رد مش واضح => قفل بالـref،
+        # ولو الـref كمان فشل البند يتأجل دورة بدل ما يتشغل مرتين.
+        if e.code in (403, 429):
+            log("   ! claims API limited (%s) - البند يتأجل الدورة الجاية بدل مخاطرة تكرار" % e.code)
+            return False
+        try:
+            return _ref_claim(item_id)
+        except Exception as e2:
+            log("  ! gh claim ref", str(e2)[:60])
+            return False
     except Exception as e:
         log("  ! gh claim", e)
-        return True
+        try:
+            return _ref_claim(item_id)
+        except Exception as e2:
+            log("  ! gh claim ref", str(e2)[:60])
+            return False
 
 
 _HEAD_SHA = {}

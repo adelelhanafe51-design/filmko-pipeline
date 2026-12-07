@@ -111,6 +111,22 @@ jobs:
           # public repo: keep source links, hosts and referers out of the logs
           _mask() { while IFS= read -r _m; do [ -n "$_m" ] || continue; echo "::add-mask::$_m"; _h="$(printf '%s' "$_m" | sed -E 's#^[a-z]+://([^/:?]+).*#\1#')"; [ "$_h" != "$_m" ] && echo "::add-mask::$_h"; done; }
           { printf '%s\n' "${URL:-}"; printf '%s\n' "${SOURCES:-}"; printf '%s\n' "${REFERER:-}"; } | _mask
+          # Adel 18:40 (7 Dec): سقف داخلي للمكان - المسار السريع 7 دقايق، والترميز 22 دقيقة.
+          # الماركر /tmp/phase (بيتحط أول ما القرار يبقى ترميز) بيرفع السقف. الوظيفة المتعلقة بتتقفل بدل ما تقعد ماسكة المكان.
+          T0=$(date +%s)
+          ( while :; do
+              sleep 10
+              _e=$(( $(date +%s) - T0 ))
+              _lim=420; [ -f /tmp/phase ] && _lim=1320
+              if [ "$_e" -gt "$_lim" ]; then
+                echo "WATCHDOG: ${_e}s > ${_lim}s (phase=$([ -f /tmp/phase ] && echo encode || echo fast)) - killing this item to free the slot"
+                _tree() { local c; for c in $(ps -eo pid=,ppid= | awk -v p="$1" '$2==p{print $1}'); do _tree "$c"; done; kill -TERM "$1" 2>/dev/null || true; }
+                _tree $$
+                sleep 3
+                kill -KILL $$ 2>/dev/null || true
+                exit 1
+              fi
+            done ) &
           # حالة التخزين (من storage_usage.yml): الهدف الممتلئ تقريبًا بيتخطى في الرفع الجديد، والباقي بيكمل
           gh release download status -R "${GITHUB_REPOSITORY}" -p storage-status.json -O /tmp/st.json --clobber >/dev/null 2>&1 || echo '{}' > /tmp/st.json
           isfull() { [ "$(jq -r --arg k "$1" '.targets[$k].full // false' /tmp/st.json 2>/dev/null)" = "true" ]; }
@@ -461,11 +477,12 @@ jobs:
             fi
             if [ "$FIT1080" = 0 ] && [ "$VC" = "h264" ] && [ "$VP" = "yuv420p" ] && [ "$W" -le 1920 ] && [ "$VL" -le 42 ] && [ "$VB" -le 9000000 ] && { [ "$VPR" = "High" ] || [ "$VPR" = "Main" ] || [ "$VPR" = "Baseline" ] || [ "$VPR" = "Constrained Baseline" ]; }; then
               echo "fast path: 1080 remux (copy video, $VPR L$VL, ${VB}bps)"
-              if ffmpeg -nostdin -loglevel error -y -i work/src.bin -map 0:v:0 -map 0:a:0? -sn -c:v copy -c:a "$ACODEC" $ABIT -movflags +faststart "work/$VID-1080.mp4" && fast_ok "work/$VID-1080.mp4"; then :; else echo "1080 remux failed or duration mismatch, falling back to encode"; rm -f "work/$VID-1080.mp4"; fi
-            else echo "1080 re-encode needed (codec=$VC pix=$VP profile=$VPR level=$VL bitrate=$VB)"; fi
+              if ffmpeg -nostdin -loglevel error -y -i work/src.bin -map 0:v:0 -map 0:a:0? -sn -c:v copy -c:a "$ACODEC" $ABIT -movflags +faststart "work/$VID-1080.mp4" && fast_ok "work/$VID-1080.mp4"; then :; else echo "1080 remux failed or duration mismatch, falling back to encode"; rm -f "work/$VID-1080.mp4"; touch /tmp/phase; fi
+            else touch /tmp/phase; echo "1080 re-encode needed (codec=$VC pix=$VP profile=$VPR level=$VL bitrate=$VB)"; fi
           ;; esac
           # ---- segment-parallel: the film is cut into time slices, each encoded on its own runner (encode_seg.yml) ----
           if [ "$USE_SEG" = 1 ]; then
+            touch /tmp/phase
             SEGQ=""; for q in $QS; do case "$q" in 144|240|360|480|720) SEGQ="$SEGQ $q" ;; 1080) [ "$FIT1080" = 1 ] && SEGQ="$SEGQ 1080" ;; esac; done
             SEGQ="${SEGQ# }"
             if [ -n "$SEGQ" ]; then
