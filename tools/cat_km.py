@@ -144,6 +144,9 @@ for f in sorted(os.listdir(kdir)):
     if not os.path.exists(f"{CAT}/m/{f}"):
         bad.append(f[:-5])
 if bad:
-    print("GUARD_FAIL k_without_m " + " ".join(bad))
-    sys.exit(1)
-print("GUARD_OK every k has m")
+    # Adel 18:35: الحارس ده كان بيوقف الديبلوي كله لو عنوان واحد عنده k من غير m، فكل الكتالوج
+    # كان بيقف على عنصر واحد بايظ. دلوقتي بنحذر وبنكمّل: العنصر البايظ بيفضل زي ما هو على الهوستنج،
+    # والباقي بيتنشر عادي (مفيش نشر لحلقة بلينك مش شغال، بس مفيش تعطيل للباقي).
+    print(f"GUARD_WARN k_without_m {len(bad)} titles skipped, the rest deploys: " + " ".join(bad[:40]))
+else:
+    print("GUARD_OK every k has m")

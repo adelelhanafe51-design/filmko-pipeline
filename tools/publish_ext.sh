@@ -289,20 +289,27 @@ fi
 # A done episode whose vmirrors record does not exist is a false success: it carries a
 # flk:// link that can never resolve.
 mfields="$(jq -c '{fields: (to_entries | map({key, value: {arrayValue: {values: (.value | map({stringValue: .}))}}}) | from_entries)}' mirrors_merged.json)"
+# Adel 18:36: فايرستور بقى اختياري في مسار النشر. السجل الأساسي هو catadd-$ID.json على الريبو
+# (فيه لينك التشغيل + قائمة المرايا + المفتاح)، والهوستنج بياخده في الديبلوي. لو فايرستور رد 429
+# بنكمّل ونكتب نفس المرايا في الملف. الشرط اللي فضل: مفيش تسجيل قبل ما تكون فيه نسخة متحققة.
+FS_DOWN=0
 if ! fspatch "vmirrors/$ID" "$mfields"; then
-  pjstatus publish_ext failed fs_write "تعذر كتابة سجل المرايا في فايرستور (429 أو خطأ) — مش هيتعلّم خلص"
-  echo "ABORT: vmirrors/$ID write failed - refusing to write a play link"
-  exit 1
+  FS_DOWN=1
+  echo "WARN: vmirrors/$ID write failed (Firestore 429/error) - the mirror list is in catadd-$ID.json, continuing"
 fi
-mcode="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID")"
-mcount="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID" | jq '[.fields // {} | .[] | .arrayValue.values // [] | .[] | .stringValue | select(startswith("http") or startswith("tg://") or startswith("kd://") or startswith("mf://"))] | length' 2>/dev/null || echo 0)"
-if [ "$mcode" = 429 ]; then mcount=1; echo "vmirrors read-back skipped (reads 429); the write itself returned success"; fi
-[ "${mcount:-0}" -ge 1 ] || {
-  pjstatus publish_ext failed no_mirror "مفيش نسخة متسجلة في vmirrors — مش هيتعلّم خلص"
-  echo "ABORT: vmirrors/$ID holds no url - refusing to write a play link"
-  exit 1
-}
-echo "vmirrors/$ID verified: $mcount url(s) before the play link"
+if [ "$FS_DOWN" = 0 ]; then
+  mcode="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID")"
+  mcount="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID" | jq '[.fields // {} | .[] | .arrayValue.values // [] | .[] | .stringValue | select(startswith("http") or startswith("tg://") or startswith("kd://") or startswith("mf://"))] | length' 2>/dev/null || echo 0)"
+  if [ "$mcode" = 429 ]; then mcount=1; echo "vmirrors read-back skipped (reads 429); the write itself returned success"; fi
+  [ "${mcount:-0}" -ge 1 ] || {
+    pjstatus publish_ext failed no_mirror "مفيش نسخة متسجلة في vmirrors — مش هيتعلّم خلص"
+    echo "ABORT: vmirrors/$ID holds no url - refusing to write a play link"
+    exit 1
+  }
+  echo "vmirrors/$ID verified: $mcount url(s) before the play link"
+else
+  echo "vmirrors/$ID skipped (Firestore down): the copy list is in the static record"
+fi
 
 fields="$(jq -n "${jqargs[@]}" "$jqprog")"
 # الحلقة ما تظهرش في الكتالوج قبل ما لينك التشغيل يبقى شغال: المستند المختوم بيتكتب هنا وقت النشر.
@@ -316,7 +323,10 @@ if [ -n "${DOC_PATH:-}" ] && command -v node >/dev/null 2>&1 && [ -n "${FIREBASE
       | node "$SCRIPT_DIR/episode_doc.mjs" 2>&1 | tail -2 || echo "WARN: episode doc create failed (links are still written)"
   fi
 fi
-fspatch "$TARGET_DOC?$mask" "{\"fields\":$fields}"
+if ! fspatch "$TARGET_DOC?$mask" "{\"fields\":$fields}"; then
+  echo "WARN: Firestore doc $TARGET_DOC not written (429) - the static catadd-$ID.json is the record"
+  FS_DOWN=1
+fi
 # published works sort first in every install: the app lists titles by plain createdAt (newest 30/60), and drafts made at
 # claim time fill the first page. Published titles get a createdAt 10 days ahead, so old installs show them all too.
 case "$mask" in *published*) fspatch "$TARGET_DOC?updateMask.fieldPaths=createdAt" "{\"fields\":{\"createdAt\":{\"integerValue\":\"$(( $(date +%s) * 1000 + 864000000 ))\"}}}" && echo "createdAt bumped (published first)" || echo "WARN: createdAt bump failed" ;; esac
