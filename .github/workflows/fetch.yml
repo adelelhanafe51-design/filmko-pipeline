@@ -234,15 +234,53 @@ jobs:
 
           # 2) رابط مباشر لملف: aria2 بعدة اتصالات + استكمال + إعادة محاولة، ومراقبة السرعة.
           #    نلف على كل المصادر (الرابط الأساسي + المرايا): مصدر بطيء أو ميت نسيبه ونكمل على اللي بعده.
-          dl_aria() { # $1 = url
+          # Adel 20:50: aria2 الافتراضي --max-connection-per-server=1، فـ -x16 كان بيقع على اتصال
+          # واحد (اللوج: CN:1، 0.9 ميجا/ث). دلوقتي 8 اتصالات لكل سيرفر صريحة.
+          ARIA_OPTS="-x8 -s8 -k1M --max-connection-per-server=8 -c --max-tries=3 --retry-wait=3 --timeout=30 --lowest-speed-limit=100K --file-allocation=none --summary-interval=15"
+          dl_aria_full() { # $1 = url — تنزيل كامل من غير سقف سرعة (للمصدر الأسرع في الآخر)
             local u="$1" chk
-            # مضيفات كتير (downet.net) شهادتها منتهية أو سلسلتها ناقصة: aria2 بيفشل فورًا 0B/s.
-            # فبنعيد بلا تحقّق شهادة بدل ما الفيلم يتقفل — نفس اللي curl بيعمله تحت بـ -k.
             for chk in true false; do
-              aria2c -x16 -s16 -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 \
-                --lowest-speed-limit=100K --file-allocation=none --summary-interval=60 \
-                --check-certificate=$chk ${REFERER:+--referer="$REFERER"} \
+              rm -f "$SRC"
+              aria2c $ARIA_OPTS --check-certificate=$chk ${REFERER:+--referer="$REFERER"} \
                 -d work -o src.bin "$u" && [ -s "$SRC" ] && return 0
+              rm -f "$SRC"
+            done
+            return 1
+          }
+          # dl_aria: تنزيل بسقف مرحلة تحميل 90 ثانية. لو السرعة بعدها أقل من 2 ميجا/ث بنسيب المصدر
+          # فورًا ونرجّع 2 (بطيء) عشان get_http يجرّب اللي بعده بدل ما يحرق ربع ساعة على مصدر واحد.
+          dl_aria() { # $1 = url
+            local u="$1" chk pid sz1 sz2 spd host
+            host="$(printf '%s' "$u" | sed -E 's#^[a-z]+://([^/]+).*#\1#')"
+            for chk in true false; do
+              rm -f "$SRC"
+              aria2c $ARIA_OPTS --check-certificate=$chk ${REFERER:+--referer="$REFERER"} \
+                -d work -o src.bin "$u" &
+              pid=$!
+              sleep 90
+              if kill -0 "$pid" 2>/dev/null; then
+                sz1="$(stat -c%s "$SRC" 2>/dev/null || echo 0)"
+                sleep 10
+                sz2="$(stat -c%s "$SRC" 2>/dev/null || echo 0)"
+                spd=$(( (sz2 - sz1) / 10 ))
+                [ "$spd" -lt 0 ] && spd=0
+                echo "SPEED host=$host bps=$spd mbps=$((spd / 104857))"
+                if [ "$spd" -lt 2097152 ]; then
+                  echo "download phase: ${spd} B/s < 2 MB/s after 100s - abandoning $host, trying the next source"
+                  kill -KILL "$pid" 2>/dev/null || true
+                  wait "$pid" 2>/dev/null || true
+                  rm -f "$SRC"
+                  return 2
+                fi
+                wait "$pid" 2>/dev/null || true
+                if [ -s "$SRC" ]; then
+                  echo "SPEED host=$host bps=$spd mbps=$((spd / 104857)) kept=1"
+                  return 0
+                fi
+              else
+                wait "$pid" 2>/dev/null || true
+                [ -s "$SRC" ] && return 0
+              fi
               rm -f "$SRC"
             done
             return 1
@@ -260,14 +298,27 @@ jobs:
             fi
           }
           get_http() {
-            local u ok=0
+            local u ok=0 rc=0
+            local slow=()
             while IFS= read -r u; do
               [ -n "$u" ] || continue
               echo "trying source: $(printf '%s' "$u" | cut -c1-80)"
               rm -f "$SRC"
-              if dl_aria "$u" && verify_src "$u" 0 && [ -n "$(vh "$SRC")" ]; then ok=1; break; fi
+              rc=0
+              dl_aria "$u" || rc=$?
+              if [ "$rc" = 0 ] && verify_src "$u" 0 && [ -n "$(vh "$SRC")" ]; then ok=1; break; fi
+              [ "$rc" = 2 ] && slow+=("$u")
               echo "source dead/too slow/not a video, trying next"
             done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
+            # Adel 20:50: كل المصادر بطيئة؟ بناخد واحد منهم ونكمّل بيه — العنصر ما يترفضش عشان السرعة بس.
+            if [ "$ok" = 0 ] && [ "${#slow[@]}" -gt 0 ]; then
+              echo "all sources slow (${#slow[@]}): taking one and downloading it fully"
+              for u in "${slow[@]}"; do
+                rm -f "$SRC"
+                if dl_aria_full "$u" && verify_src "$u" 0 && [ -n "$(vh "$SRC")" ]; then ok=1; break; fi
+                echo "slow source failed on the full download, trying the next slow one"
+              done
+            fi
             [ "$ok" = 1 ] && return 0
             rm -f "$SRC"
             # 2b) curl -L: روابط ملفات بترد 302 لسيرفر تاني (زي vk doc) — aria2 بيفشل عليها وyt-dlp بيرفضها
