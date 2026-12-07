@@ -39,6 +39,7 @@ jobs:
             _r="$1"; _t="$2"
             [ -n "${_r:-}" ] && [ -n "${_t:-}" ] || return 1
             cut -d'|' -f1 /tmp/accts.txt 2>/dev/null | grep -qxF "$_r" && return 1
+            GH_TOKEN="$_t" gh api "repos/$_r" -q '.permissions.push' 2>/dev/null | grep -qx true || return 1
             GH_TOKEN="$_t" gh api "repos/$_r/contents/.github/workflows/fetch.yml" -q .sha >/dev/null 2>&1 || return 1
             echo "$_r|$_t" >> /tmp/accts.txt
             return 0
@@ -48,6 +49,10 @@ jobs:
               [ -n "${_ft:-}" ] || continue
               echo "::add-mask::$_ft"
               add_pair "$_fr" "$_ft" || true
+              _fo="${_fr%%/*}"
+              for _rn in filmko-jobs filmko-pipeline filmko-videos filmko-ext; do
+                add_pair "$_fo/$_rn" "$_ft" || true
+              done
             done <<< "$GH_FLEET"
           else
             add() { _t="$1"; [ -n "$_t" ] || return 0; _o=$(GH_TOKEN="$_t" gh api user -q .login 2>/dev/null) || return 0; for _rn in filmko-pipeline filmko-videos filmko-jobs filmko-ext; do add_pair "$_o/$_rn" "$_t" && return 0; done; return 0; }
@@ -55,11 +60,12 @@ jobs:
             while read -r _t; do add "$_t"; done <<< "$XTRA"
           fi
           echo "accounts: $(wc -l < /tmp/accts.txt)"; cut -d'|' -f1 /tmp/accts.txt
-          : > /tmp/runs.tsv; : > /tmp/tags.txt; : > /tmp/load.txt; : > /tmp/hourly.txt
+          : > /tmp/runs.tsv; : > /tmp/tags.txt; : > /tmp/load.txt; : > /tmp/hourly.txt; : > /tmp/hourly.txt
           while IFS='|' read -r r t; do
             GH_TOKEN="$t" gh api "repos/$r/actions/workflows/fetch.yml/runs?per_page=100" -q '.workflow_runs[]|[.display_title[6:],.status,.created_at]|@tsv' > /tmp/r1.tsv 2>/dev/null || continue
             cat /tmp/r1.tsv >> /tmp/runs.tsv
             n=$(awk -F'\t' '$2!="completed"' /tmp/r1.tsv | wc -l); echo "$n $r" >> /tmp/load.txt
+            h=$(awk -F'\t' -v c="$(date -u -d '-60 min' +%Y-%m-%dT%H:%M:%SZ)" '$3>=c' /tmp/r1.tsv | wc -l); echo "$h $r" >> /tmp/hourly.txt
             h=$(awk -F'\t' -v c="$(date -u -d '-60 min' +%Y-%m-%dT%H:%M:%SZ)" '$3>=c' /tmp/r1.tsv | wc -l); echo "$h $r" >> /tmp/hourly.txt
             GH_TOKEN="$t" gh release list -R "$r" -L 300 --json tagName -q '.[].tagName' >> /tmp/tags.txt 2>/dev/null || true
           done < /tmp/accts.txt
