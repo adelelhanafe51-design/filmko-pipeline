@@ -756,6 +756,7 @@ jobs:
             fi
           fi
           NS=$(echo $SMALL | wc -w)
+          cap() { case "$1" in 144) echo 120000;; 240) echo 220000;; 360) echo 400000;; 480) echo 700000;; *) echo "";; esac; }
           encq() {
             local q="$1" out S DUR BR
             [ "$q" = 1080 ] && [ "${PAR1080:-0}" = 1 ] && return 0
@@ -770,7 +771,10 @@ jobs:
                 || ffmpeg -nostdin -loglevel error -y -i "$SRC_ENC" -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
                 || { echo "quality $q failed, skipped"; rm -f "$out"; touch "work/.failed-$q"; return 0; }
             else
-              ffmpeg -nostdin -loglevel error -y -i "$SRC_ENC" -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
+              CAPQ="$(cap "$q")"; CAPARG=""
+              [ -n "$CAPQ" ] && CAPARG="-maxrate $CAPQ -bufsize $((CAPQ*2))"
+              [ -n "$CAPQ" ] && echo "quality $q capped at ${CAPQ} bps (small quality: keeps the download small)"
+              ffmpeg -nostdin -loglevel error -y -i "$SRC_ENC" -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 $CAPARG -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
                 || { echo "quality $q failed, skipped"; rm -f "$out"; touch "work/.failed-$q"; return 0; }
             fi
             S="$(stat -c %s "$out")"
@@ -790,7 +794,8 @@ jobs:
           }
           fastsmall() {
             FC="[0:v:0]split=$NS"; i=0; for q in $SMALL; do FC="$FC[s$i]"; i=$((i+1)); done; FC="$FC"
-            i=0; ARGS=(); for q in $SMALL; do FC="$FC;[s$i]$(sf "$q")[v$i]"; ARGS+=(-map "[v$i]" -map 0:a:0? -sn -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-$q.mp4"); i=$((i+1)); done
+            i=0; ARGS=(); for q in $SMALL; do FC="$FC;[s$i]$(sf "$q")[v$i]"; CAPQ="$(cap "$q")"; CAPARG=(); [ -n "$CAPQ" ] && CAPARG=(-maxrate "$CAPQ" -bufsize "$((CAPQ*2))"); ARGS+=(-map "[v$i]" -map 0:a:0? -sn -c:v libx264 -preset veryfast -crf 23 "${CAPARG[@]}" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-$q.mp4"); i=$((i+1)); done
+            echo "fast path caps: 144=120k 240=220k 360=400k 480=700k (720+ untouched)"
             echo "fast path: one decode for:$SMALL"
             if ffmpeg -nostdin -loglevel error -y -i "$SRC_ENC" -filter_complex "$FC" "${ARGS[@]}"; then
               for q in $SMALL; do fast_ok "work/$VID-$q.mp4" || { echo "quality $q mismatch, will re-encode"; rm -f "work/$VID-$q.mp4"; }; done
