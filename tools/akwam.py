@@ -36,6 +36,13 @@ if not _series_on():
 _ORDER = ["as", "fs", "fm", "am"]
 SEC = {k: SEC[k] for k in _ORDER if k in SEC}
 SEC_AR = {k: SEC_AR[k] for k in _ORDER if k in SEC_AR}
+# تقسيم الحارس على تشغيلات متوازية: SEC_ONLY=am,as لتشغيلة قسم معيّن، وPAGES=7 لصفحة معيّنة.
+# لما PAGES يتحدد بنقرا الصفحة دي بس ومش بنكتب مؤشر oldPages (كل shard ليه صفحته، فمفيش تعارض ولا تكرار).
+SEC_ONLY = [x.strip() for x in (os.environ.get("SEC_ONLY") or "").split(",") if x.strip()]
+if SEC_ONLY:
+    SEC = {k: v for k, v in SEC.items() if k in SEC_ONLY}
+    SEC_AR = {k: v for k, v in SEC_AR.items() if k in SEC_ONLY}
+PAGES_FIXED = (os.environ.get("PAGES") or "").strip()
 MAX_ITEMS = int(os.environ.get("MAX_ITEMS", "500"))     # أقصى عدد أعمال جديدة في التشغيلة
 MAX_PAGES = int(os.environ.get("MAX_PAGES", "3"))      # صفحات لكل قسم في وضع الجديد
 DRY = os.environ.get("DRY") == "1"
@@ -574,6 +581,34 @@ def listing(base, sec, page):
             ids.append(m.group(1))
     ps = [int(x) for x in re.findall(r"(?:[?&]|&amp;)page=(\d+)", h)]
     return ids, (max(ps) if ps else 1)
+
+
+def listing_rows(base, sec, page):
+    """نفس listing() لكن بترجّع مع كل رابط عنوانه وسنته من الصفحة نفسها (fail-open).
+    لو مقدرناش نقرا عنوان عنصر، بيرجع عنوان فاضي - والعنصر ده بيتعامل معاه بالطريقة القديمة (item_info)."""
+    u = base + SEC[sec] + "&page=%d" % page
+    h = get(u)
+    if not h:
+        return [], 1
+    rows, seen = [], set()
+    for m in re.finditer(r'href="(https://[^/"]+/(?:movie|series)/(\d+)/[^"]*)"', h):
+        url = m.group(1)
+        if url in seen:
+            continue
+        seen.add(url)
+        win = h[m.start():m.start() + 600]
+        tm = re.search(r'title="([^"]{2,140})"', win)
+        title = tm.group(1) if tm else ""
+        if not title:
+            tm2 = re.search(r'>([^<>]{2,140})<', win[m.end() - m.start():])
+            title = tm2.group(1) if tm2 else ""
+        title = re.sub(r"\s+", " ", re.sub(r"^فيلم\s+|^مسلسل\s+", "", title or "")).strip()
+        ym = re.search(r"\b(19|20)\d{2}\b", win)
+        rows.append({"url": url, "ident": m.group(2), "title": title,
+                     "year": ym.group(0) if ym else "",
+                     "kind": "series" if "/series/" in url else "movie"})
+    ps = [int(x) for x in re.findall(r"(?:[?&]|&amp;)page=(\d+)", h)]
+    return rows, (max(ps) if ps else 1)
 
 
 def item_info(url):
@@ -1357,15 +1392,76 @@ def take_series(info, sec):
     return "new" if n_new else "dup"
 
 
+def _safe_fields(path):
+    """قراءة حقول Firestore بترجع {} لو الخدمة واقفة (429/شبكة) بدل ما ترمي وتوقف العنصر."""
+    try:
+        return fs_get_fields(path)
+    except Exception:
+        return {}
+
+
+SRCKEYS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "srckeys.tsv")
+SKIP_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "skipped.tsv")
+_SRCKEYS = [None]
+SKIPS = {}
+
+
+def srckeys_local():
+    """سجل محلي لعناصر المصدر اللي اتاخدت — منع التكرار من غير Firestore (الملف بيتعمله commit مع كل تشغيلة)."""
+    if _SRCKEYS[0] is None:
+        st = set()
+        try:
+            for line in open(SRCKEYS_FILE, encoding="utf-8"):
+                line = line.strip()
+                if line:
+                    st.add(line)
+        except Exception:
+            pass
+        _SRCKEYS[0] = st
+    return _SRCKEYS[0]
+
+
+def srckeys_add(src, ident):
+    k = "%s:%s" % (src, ident)
+    st = srckeys_local()
+    if k in st:
+        return
+    st.add(k)
+    try:
+        os.makedirs(os.path.dirname(SRCKEYS_FILE), exist_ok=True)
+        with open(SRCKEYS_FILE, "a", encoding="utf-8") as f:
+            f.write(k + "\n")
+    except Exception:
+        pass
+
+
+def skip(reason, name, url=""):
+    """التخطي لازم يبقى مسموع: عدّاد لكل سبب + سطر في state/skipped.tsv."""
+    SKIPS[reason] = SKIPS.get(reason, 0) + 1
+    try:
+        os.makedirs(os.path.dirname(SKIP_FILE), exist_ok=True)
+        with open(SKIP_FILE, "a", encoding="utf-8") as f:
+            f.write("%s\t%s\t%s\n" % (reason, str(name)[:80], str(url)[:160]))
+    except Exception:
+        pass
+    log("   ! SKIP[%s] %s" % (reason, str(name)[:60]))
+
+
 def take(info, sec):
     """عمل واحد: كتالوج → أعلى جودة → تأكيد الملف → إرسال للمهام"""
     if info.get("kind") == "series":
         return take_series(info, sec)
     # 1) مفتاح المصدر الأول: نفس العمل من نفس المصدر = نفس المستند، مهما اتغيّر اسمه
     src, ident = src_key(info.get("url", ""))
+    if ident and ("%s:%s" % (src, ident)) in srckeys_local():
+        log("   = نفس عمل المصدر (سجل محلي) — موجود، تحديث مش إنشاء")
+        return "dup"
     spath = srckey_path(src, ident) if ident else ""
     if spath and not RO[0]:
-        prev = fs_get_fields(spath)
+        try:
+            prev = fs_get_fields(spath)
+        except Exception:
+            prev = {}   # فايرستور واقف: منمنعش العنصر بسبب قراءة فشلت، التكرار لسه محمي بمفاتيح /cat
         if prev.get("titleId"):
             log("   = نفس عمل المصدر (%s #%s) — موجود، تحديث مش إنشاء" % (src, ident))
             return "dup"
@@ -1374,20 +1470,25 @@ def take(info, sec):
     if k[:10] in cat_seen_keys():
         log("   = مكرر (كتالوج /cat):", info["title"], info["year"])
         return "dup"
+    if ident:
+        srckeys_add(src, ident)
     if RO[0]:
         # قراءة واقفة: المنع من التكرار بالإنشاء الذرّي (409 = اتاخد قبل كده)
         if fs_create("catalog", k, {"title": info["title"], "year": info["year"], "kind": info["kind"], "src": sec, "state": "claiming", "at": int(time.time() * 1000)}) is False:
             log("   = مكرر (كتابة بس):", info["title"], info["year"])
             return "dup"
-    elif fs_get_fields("catalog/" + k):
+    elif _safe_fields("catalog/" + k):
         log("   = مكرر:", info["title"], info["year"], "— اتاخد قبل كده")
         if spath and ident:
             fs_set(spath, {"src": src, "ident": ident, "at": int(time.time() * 1000)})
         return "dup"
     if not info["dls"]:
-        log("   ! مفيش صفحات تحميل:", info["title"])
+        skip("no_download_pages", info["title"], info.get("url", ""))
         if RO[0]:
-            fs_del("catalog/" + k)
+            try:
+                fs_del("catalog/" + k)
+            except Exception:
+                pass
         return "none"
     # أعلى جودة = أكبر ملف حقيقي بيفتح. الحجم هو الإشارة الأصدق (بعض السيرفرات بتحط الجودة
     # في الاسم وبعضها لأ)، وترتيب الجودة بيكسر التعادل.
@@ -1770,30 +1871,54 @@ def main():
         total_new = 0
         sec_add = {}
         pages = _as_dict(state_get().get("oldPages")) or _as_dict(c.get("oldPages"))
+        if PAGES_FIXED:
+            try:
+                _pf = int(PAGES_FIXED)
+                pages = {sec: _pf for sec in SEC}
+                log("PAGES=%d مفروضة على كل الأقسام في التشغيلة دي" % _pf)
+            except Exception:
+                log("PAGES غير صالحة (%s) - بنكمل بالمؤشر" % PAGES_FIXED)
         # all sections in parallel (same rule as the new guard): fetch each section's page once, then take one new work per section per round
         lists, last_of, ptr = {}, {}, {}
         for sec in SEC:
             if not (c.get("s_" + sec) is True or c.get("s_" + sec) == "true"):
                 continue
             p = int(pages.get(sec) or 1) if isinstance(pages, dict) else 1
-            ids, last = [], 1
+            rows, last = [], 1
             for _try in (1, 2):      # إعادة محاولة في نفس الدورة بدل ما القسم يفشل للدورة الجاية
                 try:
-                    ids, last = listing(base, sec, p)
+                    rows, last = listing_rows(base, sec, p)
                 except Exception as e:
-                    ids, last = [], 1
+                    rows, last = [], 1
                     log("  ! قائمة", SEC_AR[sec], "فشلت (محاولة %d):" % _try, str(e)[:80])
-                if ids:
+                if rows:
                     break
                 time.sleep(2)
-            lists[sec] = ids; last_of[sec] = (p, last); ptr[sec] = 0
-            log(" ", SEC_AR[sec], "صفحة", p, "من", last, "—", len(ids), "عمل")
+            # فلتر مسبق: العنصر اللي مفتاحه موجود في الكتالوج يتخطى من غير طلب صفحة.
+            # اللي مقدرناش نقرا عنوانه (title فاضي) بيفضل في الليستة وبيتفحص بالطريقة القديمة.
+            known = cat_seen_keys()
+            kept, skipped_known, unknown = [], 0, 0
+            for r in rows:
+                if not r.get("title"):
+                    unknown += 1; kept.append(r); continue
+                try:
+                    k = cat_key(r["title"], r.get("year") or "", r.get("kind") or "movie")
+                except Exception:
+                    kept.append(r); continue
+                if k[:10] in known:
+                    skipped_known += 1
+                else:
+                    kept.append(r)
+            lists[sec] = kept; last_of[sec] = (p, last); ptr[sec] = 0
+            log(" ", SEC_AR[sec], "صفحة", p, "من", last, "—", len(rows), "عمل؛",
+                "تخطّي معروف:", skipped_known, "| بدون عنوان (هيتفحص):", unknown, "| باقي:", len(kept))
         while total_new < cap and any(ptr[x] < len(lists[x]) for x in lists):
             for sec in lists:
                 if total_new >= cap:
                     break
                 while ptr[sec] < len(lists[sec]):
-                    u = lists[sec][ptr[sec]]; ptr[sec] += 1
+                    _row = lists[sec][ptr[sec]]; ptr[sec] += 1
+                    u = _row["url"] if isinstance(_row, dict) else _row
                     try:
                         info = item_info(u)
                         if not info:
@@ -1803,15 +1928,18 @@ def main():
                             sec_add[sec] = sec_add.get(sec, 0) + 1
                             break
                     except Exception as e:
-                        log("   ! خطأ في العمل، بنكمل اللي بعده:", str(e)[:80])
-                    time.sleep(0.5)
-        for sec in lists:
-            p, last = last_of[sec]
-            if not isinstance(pages, dict):
-                pages = {}
-            if ptr[sec] >= len(lists[sec]):
-                pages[sec] = (p % max(last, 1)) + 1
-        state_put(oldPages=pages, oldAt=int(time.time() * 1000), oldAdded=total_new)
+                        skip("error:" + str(e)[:40], _row.get("title") if isinstance(_row, dict) else "", u)
+                    time.sleep(0.15)   # كان 0.5: 300 عنصر = دقيقتين ونص انتظار صافي
+        if not PAGES_FIXED:
+            for sec in lists:
+                p, last = last_of[sec]
+                if not isinstance(pages, dict):
+                    pages = {}
+                if ptr[sec] >= len(lists[sec]):
+                    pages[sec] = (p % max(last, 1)) + 1
+            state_put(oldPages=pages, oldAt=int(time.time() * 1000), oldAdded=total_new)
+        else:
+            log("PAGES مفروضة - مش بنكتب مؤشر oldPages")
         cfg_set(oldDone=int(c.get("oldDone") or 0) + total_new,
                 oldTotal=int(c.get("oldTotal") or 0), lastAt=int(time.time() * 1000),
                 lastAdded=total_new)
@@ -1819,6 +1947,10 @@ def main():
             if lists[_s]:
                 sec_stats_put(_s, sec_add.get(_s, 0))
         log("خلص القديم، جديد:", total_new)
+        if SKIPS:
+            log("SKIPPED_COUNTS:", json.dumps(SKIPS, ensure_ascii=False, sort_keys=True))
+        else:
+            log("SKIPPED_COUNTS: none")
         return 0
 
     if MODE == "old":
