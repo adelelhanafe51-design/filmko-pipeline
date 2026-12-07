@@ -12,7 +12,7 @@ permissions:
   contents: write
   actions: write
 concurrency:
-  group: ext-watch
+  group: ext-watch-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
   watch:

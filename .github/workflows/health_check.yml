@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: health-check
+  group: health-check-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
   health:

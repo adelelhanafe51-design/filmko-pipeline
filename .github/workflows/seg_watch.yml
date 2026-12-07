@@ -14,7 +14,7 @@ permissions:
   contents: write
   actions: write
 concurrency:
-  group: seg-watch
+  group: seg-watch-${{ github.run_id }}
   cancel-in-progress: true
 jobs:
   w:

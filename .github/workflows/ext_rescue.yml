@@ -8,7 +8,7 @@ permissions:
   contents: read
   actions: write
 concurrency:
-  group: ext-rescue
+  group: ext-rescue-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
   rescue:

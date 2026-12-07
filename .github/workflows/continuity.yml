@@ -13,7 +13,7 @@ permissions:
   contents: write
   actions: write
 concurrency:
-  group: continuity
+  group: continuity-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
   guard:

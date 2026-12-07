@@ -16,7 +16,7 @@ permissions:
   contents: write
   actions: write
 concurrency:
-  group: purge-${{ inputs.id }}
+  group: purge-${{ inputs.id }}-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
   purge:

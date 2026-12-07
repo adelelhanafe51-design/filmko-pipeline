@@ -30,7 +30,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: encode-part-${{ inputs.id }}
+  group: encode-part-${{ inputs.id }}-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
   part:

@@ -8,7 +8,7 @@ permissions:
   contents: write
   actions: write
 concurrency:
-  group: redo-drain
+  group: redo-drain-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
   drain:

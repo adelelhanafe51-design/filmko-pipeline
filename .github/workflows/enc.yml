@@ -12,7 +12,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: enc-${{ inputs.id || github.event.workflow_run.display_title }}
+  group: enc-${{ inputs.id || github.event.workflow_run.display_title }}-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
   encrypt:
