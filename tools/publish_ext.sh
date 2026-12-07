@@ -292,6 +292,9 @@ mfields="$(jq -c '{fields: (to_entries | map({key, value: {arrayValue: {values: 
 # Adel 18:36: فايرستور بقى اختياري في مسار النشر. السجل الأساسي هو catadd-$ID.json على الريبو
 # (فيه لينك التشغيل + قائمة المرايا + المفتاح)، والهوستنج بياخده في الديبلوي. لو فايرستور رد 429
 # بنكمّل ونكتب نفس المرايا في الملف. الشرط اللي فضل: مفيش تسجيل قبل ما تكون فيه نسخة متحققة.
+# Adel 19:28: خريطة المرايا لازم تتكتب وتتأكد في مكان دائم قبل مسح إصدار GitHub.
+# VM_DURABLE=1 معناها: فيه مكان دائم واحد على الأقل اتأكدنا منه بالقراءة إنه شايل الخريطة.
+VM_DURABLE=0
 FS_DOWN=0
 if ! fspatch "vmirrors/$ID" "$mfields"; then
   FS_DOWN=1
@@ -306,6 +309,7 @@ if [ "$FS_DOWN" = 0 ]; then
     echo "ABORT: vmirrors/$ID holds no url - refusing to write a play link"
     exit 1
   }
+  VM_DURABLE=1
   echo "vmirrors/$ID verified: $mcount url(s) before the play link"
 else
   echo "vmirrors/$ID skipped (Firestore down): the copy list is in the static record"
@@ -427,18 +431,43 @@ echo "Firestore updated: $TARGET_DOC vkeys/$ID vmirrors/$ID"
 catadd_need=0; catadd_ok=0
 # فيلم (مفيش DOC_PATH): المفتاح اتعمل خلاص يبقى العمل جاهز — لازم سجل catadd مهما كان الـmask،
 # وإلا بيتحسب moved من غير ما يدخل الفهرس (حصل مع الجواهرجي وقت نافذة Firestore 429)
-if [ "${DRY_RUN:-1}" != 1 ] && [ -n "${KFIN:-}" ] && { [ -z "${DOC_PATH:-}" ] || { [ -n "${DOC_PATH:-}" ] && [ -z "${DOC_PATH_GATED:-}" ]; } || case "$mask" in *published*) true;; *) false;; esac; }; then
+# كمان لما فايرستور يكون واقع: السجل الساكن هو المكان الدائم الوحيد، فيتعمل مهما كان الحالة.
+if [ "${DRY_RUN:-1}" != 1 ] && [ -n "${KFIN:-}" ] && { [ "$FS_DOWN" = 1 ] || [ -z "${DOC_PATH:-}" ] || { [ -n "${DOC_PATH:-}" ] && [ -z "${DOC_PATH_GATED:-}" ]; } || case "$mask" in *published*) true;; *) false;; esac; }; then
   catadd_need=1
   catadd_kind="movie"; printf '%s' "$TARGET_DOC" | grep -q '/episodes/' && catadd_kind="series"
   jq -n --arg id "$ID" --arg doc "$TARGET_DOC" --arg title "$PARENT_TITLE" --argjson fields "$fields" --slurpfile vm mirrors_merged.json --arg k "$KFIN" --argjson ts "$(date +%s)" --arg nm "${NAME:-}" --arg kind "$catadd_kind" \
     '{id:$id,doc:$doc,title:$title,fields:$fields,vm:$vm[0],k:$k,ts:$ts}
      + (if $nm != "" then {tseed:{id:$title,type:$kind,section:(if $kind == "series" then "ar_series" else "ar_movie" end),name:$nm,poster:"",year:""}} else {} end)' > "catadd-$ID.json" \
   && { gh release view catadd -R "$CATADD_REPO" >/dev/null 2>&1 || gh release create catadd -R "$CATADD_REPO" -t catadd -n "static catalog feed" --prerelease >/dev/null 2>&1 || true; } \
-  && for i in 1 2 3; do gh release upload catadd "catadd-$ID.json" -R "$CATADD_REPO" --clobber >/dev/null 2>&1 && { catadd_ok=1; echo "catadd-$ID.json uploaded (static catalog feed -> $CATADD_REPO)"; gh workflow run catalog_add.yml -R "$CATADD_REPO" >/dev/null 2>&1 || true; break; }; sleep 5; done \
+  && for i in 1 2 3; do gh release upload catadd "catadd-$ID.json" -R "$CATADD_REPO" --clobber >/dev/null 2>&1 && { catadd_ok=1; echo "catadd-$ID.json uploaded (static catalog feed -> $CATADD_REPO)"; break; }; sleep 5; done \
   || echo "WARN: catalog feed for $ID not uploaded"
 fi
+# قراءة عكسية: مجرد نجاح الرفع مش دليل إن السجل شايل الخريطة. لازم ننزّله تاني ونتأكد.
+if [ "$catadd_ok" = 1 ]; then
+  for i in 1 2 3; do
+    if gh release download catadd -R "$CATADD_REPO" -p "catadd-$ID.json" -O catadd-back.json --clobber >/dev/null 2>&1; then
+      vmcount="$(jq '[.vm // {} | .[] | .[] | select(startswith("http") or startswith("tg://") or startswith("kd://") or startswith("mf://"))] | length' catadd-back.json 2>/dev/null || echo 0)"
+      if [ "${vmcount:-0}" -ge 1 ]; then
+        catadd_ok=2; VM_DURABLE=1
+        echo "catadd-$ID.json verified by read-back: $vmcount mirror url(s) in the static record"
+        break
+      fi
+    fi
+    sleep $((3 + i * 5))
+  done
+  rm -f catadd-back.json
+  [ "$catadd_ok" = 2 ] || echo "WARN: catadd-$ID.json uploaded but the read-back shows no mirror url"
+  gh workflow run catalog_add.yml -R "$CATADD_REPO" >/dev/null 2>&1 || true
+fi
 # structural guard (Adel 02:35): a work counts as published only when BOTH sides hold it. Firestore was written above; if the static feed upload failed, stop BEFORE moved.txt so the work is retried (redo queue) and never exists on one side only.
-if [ "$catadd_need" = 1 ] && [ "$catadd_ok" != 1 ]; then echo "ABORT: static catalog feed for $ID not uploaded - not marking it moved/published; it will be retried"; exit 1; fi
+if [ "$catadd_need" = 1 ] && [ "$catadd_ok" != 1 ] && [ "$catadd_ok" != 2 ]; then echo "ABORT: static catalog feed for $ID not uploaded - not marking it moved/published; it will be retried"; exit 1; fi
+# Adel 19:28: الترتيب. مفيش مسح لإصدار GitHub قبل ما خريطة المرايا تكون متحققة في مكان دائم.
+# ده سبب الـ66: الإصدار كان بيتمسح وخريطة المرايا ما اتكتبتش في أي مكان يفضل.
+if [ "${VM_DURABLE:-0}" != 1 ]; then
+  pjstatus publish_ext failed no_durable_mirror "خريطة المرايا مش متسجلة في مكان دائم — الإصدار مش هيتمسح"
+  echo "ABORT: no durable verified mirror map for $ID (Firestore down and static record not verified) - GitHub release untouched"
+  exit 1
+fi
 
 # ---- moved registry: record the id BEFORE anything leaves GitHub ----
 # A release that leaves GitHub with no line in moved.txt is a hole: mirror_sync restores .flk files
