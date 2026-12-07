@@ -69,7 +69,7 @@ jobs:
       META_FILE: tools/items_meta_dls.tsv
       META_FAST: "1"
       MAX_ITEMS: "200"
-      FETCH_CAP: "45"
+      FETCH_CAP: "600"
       BUDGET_MIN: ${{ inputs.budget }}
       SLICE_A: ${{ matrix.range[0] }}
       SLICE_B: ${{ matrix.range[1] }}
