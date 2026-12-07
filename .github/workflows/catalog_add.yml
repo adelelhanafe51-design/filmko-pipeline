@@ -41,16 +41,11 @@ jobs:
         run: |
           set -u
           python3 tools/catadd_backfill.py
-          git config user.name "catadd-backfill"; git config user.email "backfill@local"
-          git add tools/catadd 2>/dev/null || true
-          git diff --cached --quiet && { echo "backfill: nothing new"; exit 0; }
-          git commit -qm "catadd: backfill docs from the releases (no Firestore)"
-          for i in 1 2 3 4 5; do
-            git pull --rebase --autostash -q "https://x:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" main >/dev/null 2>&1 || true
-            git push -q "https://x:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" HEAD:main && exit 0
-            sleep $((i * 4))
-          done
-          echo "backfill commit not pushed"
+          # Adel 22:03: الرفع على release catadd بدل git push — الريبو بيتبعت له كل ~30 ثانية من
+          # workflows تانية فالـpush بيفشل ويتكرر، والمستندات بتضيع مع الـrunner. الإصدار مستقر.
+          ls tools/catadd/*.json 2>/dev/null | wc -l
+          gh release view catadd -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create catadd -R "$GITHUB_REPOSITORY" -t catadd -n "static publish records" --prerelease >/dev/null 2>&1 || true
+          ls tools/catadd/*.json 2>/dev/null | xargs -r -P 8 -I{} gh release upload catadd {} -R "$GITHUB_REPOSITORY" --clobber 2>/dev/null || echo "backfill: some uploads failed (retried next run)"
       - name: collect publish records (release catadd)
         run: |
           mkdir -p catadd

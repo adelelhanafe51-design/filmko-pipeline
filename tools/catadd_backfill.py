@@ -14,6 +14,7 @@ env: SEAL_KEY, GH_TOKEN, REPO (اختياري)
 """
 import glob
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
 import sys
@@ -79,6 +80,7 @@ def key_of(repo, tok, release, tid):
 def main():
     os.makedirs(OUT, exist_ok=True)
     made = skipped = failed = 0
+    jobs = []
     for repo, tok in accts():
         page = 1
         while True:
@@ -126,14 +128,19 @@ def main():
                        "ts": int(__import__("datetime").datetime.fromisoformat(
                            r["created_at"].replace("Z", "+00:00")).timestamp()),
                        "src": "backfill"}
-                with open(dst, "w", encoding="utf-8") as f:
-                    json.dump(doc, f, ensure_ascii=False)
-                made += 1
+                jobs.append((dst, doc))
             if len(rel) < 100:
                 break
             page += 1
             if page > 8:
                 break
+    def write(job):
+        dst, doc = job
+        with open(dst, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False)
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        list(ex.map(write, jobs))
+    made = len(jobs)
     print("catadd_backfill: wrote=%d skipped=%d failed=%d" % (made, skipped, failed))
     return 0
 
