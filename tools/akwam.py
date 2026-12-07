@@ -688,6 +688,19 @@ def _rel_exists(tag):
         return True
 
 
+def _rel_published(item_id):
+    """إصدار v-<id> موجود فعلًا؟ (200 = موجود، 404 = مش موجود، أي حاجة تانية = مش متأكد فنكمّل عادي)"""
+    u = "https://api.github.com/repos/%s/releases/tags/%s" % (REPO, "v-" + item_id)
+    try:
+        r = urllib.request.Request(u, headers={"Authorization": "Bearer " + GH, "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(r, timeout=20):
+            return True
+    except urllib.error.HTTPError as e:
+        return e.code != 404
+    except Exception:
+        return False
+
+
 def _accts():
     """repo|token rows written by tools/accts.sh (main repo first, then every live replica with fetch.yml)"""
     rows = []
@@ -1511,6 +1524,9 @@ def take(info, sec):
         log("   = اتبعت قبل كده:", info["title"])
         return "dup"
     item_id = "ak" + k[:10]
+    if GH and REPO and _rel_published(item_id):
+        log("   = منشور بالفعل (إصدار v- موجود):", info["title"])
+        return "dup"
     if not fs_claim(k):
         log("   = حارس تاني أخد نفس العمل في نفس اللحظة:", info["title"])
         return "dup"
