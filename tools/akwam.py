@@ -801,7 +801,15 @@ def gh_claim(item_id):
         return True
     except urllib.error.HTTPError as e:
         if e.code in (409, 422):
-            return False
+            # 422 مش معناها دايمًا "الملف موجود" — نتأكد إن الملف فعلًا موجود قبل ما نمنع العمل،
+            # عشان أي رفض تاني (صيغة/صلاحية) ما يوقفش الفيد كله
+            g = urllib.request.Request(u, headers={"Authorization": "Bearer " + GH, "Accept": "application/vnd.github+json"})
+            try:
+                with urllib.request.urlopen(g, timeout=20):
+                    return False
+            except Exception:
+                log("  ! gh claim 422 (الملف مش موجود) — بنكمل")
+                return True
         log("  ! gh claim", e.code)
         return True
     except Exception as e:
