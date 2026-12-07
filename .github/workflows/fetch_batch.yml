@@ -1,0 +1,74 @@
+name: fetch batch
+run-name: fetch batch ${{ inputs.items && 'manual' || 'auto' }}
+on:
+  workflow_dispatch:
+    inputs:
+      items:
+        description: "ids مفصولة بفاصلة (حد أقصى 20). فاضي = ياخد من tools/redo_queue.tsv"
+        required: false
+        default: ""
+      limit:
+        description: "أقصى عدد عناصر في الدفعة"
+        required: false
+        default: "20"
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: fetch-batch-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  batch:
+    runs-on: ubuntu-latest
+    # Adel 19:05 (7 Dec): كل عنصر ليه سقف 7 دقايق جوه الـbatch، فالسقف هنا احتياطي بس.
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_PAT: ${{ secrets.GH_PAT || github.token }}
+      REPO: ${{ github.repository }}
+      SEAL_KEY: ${{ secrets.SEAL_KEY }}
+      GH_FLEET_ADMIN: ${{ secrets.GH_FLEET_ADMIN }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      GH_FLEET: ${{ secrets.GH_FLEET }}
+      MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
+      OBJ_ENDPOINT: ${{ secrets.OBJ_ENDPOINT }}
+      OBJ_BUCKET: ${{ secrets.OBJ_BUCKET }}
+      OBJ_KEY_ID: ${{ secrets.OBJ_KEY_ID }}
+      OBJ_SECRET: ${{ secrets.OBJ_SECRET }}
+      OBJ_PUBLIC_BASE: ${{ secrets.OBJ_PUBLIC_BASE }}
+      CUSTOM_ENDPOINTS: ${{ secrets.CUSTOM_ENDPOINTS }}
+      PIXELDRAIN_KEY: ${{ secrets.PIXELDRAIN_KEY }}
+      ITEMS_IN: ${{ inputs.items }}
+      LIMIT_IN: ${{ inputs.limit }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: استخرج جسم العنصر من fetch.yml (مصدر واحد للكود)
+        run: python3 tools/batch_body.py /tmp/one.sh
+      - name: جهّز قائمة العناصر
+        run: |
+          set -euo pipefail
+          : > /tmp/items.txt
+          if [ -n "${ITEMS_IN:-}" ]; then
+            printf '%s\n' "$ITEMS_IN" | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep -E '^[a-z0-9]+$' | head -n "${LIMIT_IN:-20}" | while read -r i; do
+              u="$(awk -F'\t' -v k="$i" '$1==k{print $2; exit}' tools/redo_queue.tsv 2>/dev/null || true)"
+              printf '%s\t%s\n' "$i" "$u" >> /tmp/items.txt
+            done
+          else
+            head -n "${LIMIT_IN:-20}" tools/redo_queue.tsv | awk -F'\t' 'NF>1 && $1 ~ /^[a-z0-9]+$/{print $1"\t"$2}' > /tmp/items.txt
+          fi
+          echo "items:"; cat /tmp/items.txt
+      - name: شغّل العناصر واحد ورا التاني (سقف 7 دقايق للعنصر)
+        run: |
+          set -u
+          ok=0; bad=0; skipped=0
+          while IFS=$'\t' read -r id url; do
+            [ -n "${id:-}" ] || continue
+            if ! python3 tools/claim_one.py "$id"; then skipped=$((skipped+1)); echo "SKIP $id (محجوز)"; continue; fi
+            echo "=== ITEM $id start $(date -u +%H:%M:%S)"
+            if ( export VID="$id" ITEM_ID="$id" IN_URL="${url:-}" URL="${url:-}" DETACH=0 PAR_TEST="" PRIO="" RESUME="" ADDQ=0 MAXQ="" DUR_TOL=60 REPLACEQ="" DOC_PATH_IN=""; timeout -k 5 420 bash /tmp/one.sh ); then
+              ok=$((ok+1)); echo "=== ITEM $id OK"
+            else
+              bad=$((bad+1)); echo "=== ITEM $id FAILED - البند يرجع الطابور (الحجز بيتمدد لوحده)"
+            fi
+          done < /tmp/items.txt
+          echo "BATCH RESULT ok=$ok failed=$bad skipped=$skipped"
