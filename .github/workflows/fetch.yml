@@ -375,6 +375,13 @@ jobs:
           fi
           echo "qualities:$QS"
           fi
+          # main 13:16 ("اتصرف مكاني"): النشر بعد الـremux على طول. الجودات الصغيرة تتعمل بعدين في مسار منفصل
+          # (encode_q.yml) ومش شرط للنشر. أعلى جودة = نسخة المصدر، فهي اللي تتنشر الأول.
+          DEFER_SMALL="${DEFER_SMALL:-1}"
+          if [ "$DEFER_SMALL" = 1 ] && [ -n "$QS" ]; then
+            _topq="$(printf '%s\n' $QS | sort -rn | head -1)"
+            if [ -n "$_topq" ]; then QS="$_topq"; echo "publish-fast: top quality only ($_topq); small qualities deferred to a separate path"; fi
+          fi
           # فلتر التصغير: للأفلام العريضة بالعرض (يحافظ على النسبة)، وللفيديو الطولي بالارتفاع
           sf() {
             local q="$1" w=0
@@ -430,6 +437,11 @@ jobs:
           if [ "${PAR_TEST:-}" = 1 ] && [ "${SRC_DUR:-0}" -ge 20 ]; then USE_SEG=1; fi
           # resumed after a detached dispatch: always take the slice path (the plan lives in det-<id>)
           RESUMED=0; if gh release view "det-$VID" >/dev/null 2>&1; then USE_SEG=1; RESUMED=1; fi
+          # الصوت: لو المصدر AAC/MP3 ننسخه زي ما هو (نسخ مش ترميز: أسرع وأعلى جودة)
+          ACODEC=aac; ABIT="-b:a 128k"
+          _ac="$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of default=nw=1:nk=1 "$SRC" 2>/dev/null | head -n1)"
+          case "$_ac" in aac|mp3) ACODEC=copy; ABIT="" ;; esac
+          echo "audio: ${_ac:-none} -> codec=$ACODEC ${ABIT:-copy}"
           case " $QS " in *" 1080 "*)
             VINFO="$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt,profile,level,bit_rate -of default=nw=1 "$SRC" 2>/dev/null)"
             vget() { printf '%s\n' "$VINFO" | sed -n "s/^$1=//p" | head -n1; }
@@ -447,7 +459,7 @@ jobs:
             fi
             if [ "$FIT1080" = 0 ] && [ "$VC" = "h264" ] && [ "$VP" = "yuv420p" ] && [ "$W" -le 1920 ] && [ "$VL" -le 42 ] && [ "$VB" -le 9000000 ] && { [ "$VPR" = "High" ] || [ "$VPR" = "Main" ] || [ "$VPR" = "Baseline" ] || [ "$VPR" = "Constrained Baseline" ]; }; then
               echo "fast path: 1080 remux (copy video, $VPR L$VL, ${VB}bps)"
-              if ffmpeg -nostdin -loglevel error -y -i work/src.bin -map 0:v:0 -map 0:a:0? -sn -c:v copy -c:a aac -b:a 128k -movflags +faststart "work/$VID-1080.mp4" && fast_ok "work/$VID-1080.mp4"; then :; else echo "1080 remux failed or duration mismatch, falling back to encode"; rm -f "work/$VID-1080.mp4"; fi
+              if ffmpeg -nostdin -loglevel error -y -i work/src.bin -map 0:v:0 -map 0:a:0? -sn -c:v copy -c:a "$ACODEC" $ABIT -movflags +faststart "work/$VID-1080.mp4" && fast_ok "work/$VID-1080.mp4"; then :; else echo "1080 remux failed or duration mismatch, falling back to encode"; rm -f "work/$VID-1080.mp4"; fi
             else echo "1080 re-encode needed (codec=$VC pix=$VP profile=$VPR level=$VL bitrate=$VB)"; fi
           ;; esac
           # ---- segment-parallel: the film is cut into time slices, each encoded on its own runner (encode_seg.yml) ----
@@ -816,7 +828,8 @@ jobs:
           if [ "${PAR1080:-0}" = 1 ]; then
             echo "T_WAIT_PART $(date -u +%H:%M:%S)"
             got1080=0; w0=$(date +%s)
-            while [ $(( $(date +%s) - w0 )) -lt 4500 ]; do
+            _pw=4500; [ "${DEFER_SMALL:-0}" = 1 ] && _pw=600
+            while [ $(( $(date +%s) - w0 )) -lt "$_pw" ]; do
               if gh release view "part-$VID" --json assets -q '.assets[].name' 2>/dev/null | grep -qx 'done.txt'; then
                 if gh release download "part-$VID" -p "$VID-1080.mp4" -D work --clobber && fast_ok "work/$VID-1080.mp4"; then got1080=1; fi
                 break
