@@ -63,7 +63,8 @@ jobs:
   fetch:
     runs-on: ubuntu-latest
     # Adel 17:35 (7 Dec): أي وظيفة تعدّي ساعة تتقتل وتتحسب فاشلة - الوظيفة المتعلقة بتقفل مكان من العشرين.
-    timeout-minutes: 60
+    # Adel 17:45: السقف 20 دقيقة - العنصر السليم 4-11 دقيقة، وأي حاجة أطول بتفشل وبتقفل المكان.
+    timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
       URL: ${{ inputs.url }}
