@@ -57,7 +57,7 @@ permissions:
   contents: write
   actions: write
 concurrency:
-  group: fetch-${{ inputs.id }}
+  group: fetch-${{ inputs.id || github.run_id }}
   cancel-in-progress: false
 jobs:
   fetch:
