@@ -805,11 +805,32 @@ def gh_claim(item_id):
             # عشان أي رفض تاني (صيغة/صلاحية) ما يوقفش الفيد كله
             g = urllib.request.Request(u, headers={"Authorization": "Bearer " + GH, "Accept": "application/vnd.github+json"})
             try:
-                with urllib.request.urlopen(g, timeout=20):
-                    return False
+                with urllib.request.urlopen(g, timeout=20) as f:
+                    d = json.loads(f.read().decode())
             except Exception:
                 log("  ! gh claim 422 (الملف مش موجود) — بنكمل")
                 return True
+            # القفل مش أبدي: لو عدّى CLAIM_TTL_H ساعة من غير نشر، البند يرجع للطابور
+            # (قفل سايب من تشغيلة فشلت مكانش هيمنع العنصر للأبد)
+            try:
+                at = int(json.loads(base64.b64decode(d.get("content") or "").decode()).get("at") or 0)
+            except Exception:
+                at = 0
+            ttl = int(float(os.environ.get("CLAIM_TTL_H", "6")) * 3600)
+            if at and time.time() - at < ttl:
+                return False
+            payload2 = json.dumps({"message": "reclaim " + item_id, "sha": d.get("sha"),
+                                   "content": base64.b64encode(json.dumps({"by": MODE, "at": int(time.time())}).encode()).decode()}).encode()
+            r2 = urllib.request.Request(u, data=payload2, method="PUT",
+                                        headers={"Authorization": "Bearer " + GH, "Accept": "application/vnd.github+json",
+                                                 "Content-Type": "application/json"})
+            try:
+                urllib.request.urlopen(r2, timeout=30).read()
+                log("   ~ قفل قديم (%dh) — اتعاد الحجز" % int((time.time() - at) / 3600))
+                return True
+            except Exception as e2:
+                log("  ! gh claim reclaim", str(e2)[:60])
+                return False
         log("  ! gh claim", e.code)
         return True
     except Exception as e:
