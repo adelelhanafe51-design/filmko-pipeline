@@ -201,8 +201,20 @@ TOKEN="$(curl -sf -X POST https://oauth2.googleapis.com/token \
 [ -n "$TOKEN" ] && [ "$TOKEN" != "null" ] || { pjstatus publish_ext failed unknown "مشكلة في الاتصال بقاعدة البيانات"; echo "ABORT: firebase auth failed - GitHub release untouched"; exit 1; }
 
 FS="https://firestore.googleapis.com/v1/projects/$PROJECT/databases/(default)/documents"
-fspatch() { # path jsonfields
-  curl -sf -X PATCH "$FS/$1" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$2" >/dev/null
+fspatch() { # path jsonfields -> retries on 429/5xx; 0 = written, 1 = gave up (caller decides)
+  # Adel 18:30: كان سطر واحد curl -sf، ولما فايرستور بيرجع 429 الوظيفة كانت بتموت بكود 22 من غير رسالة
+  # (bash -e). دلوقتي بيعيد المحاولة، ولو فشل بيرجع 1 عشان اللي بينادي يوقف برسالة واضحة.
+  local p="$1" d="$2" code i
+  for i in 1 2 3 4 5 6; do
+    code="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "$FS/$p" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$d" || echo 000)"
+    case "$code" in
+      2*) return 0 ;;
+      429|500|502|503|504|000) echo "  fspatch $p -> HTTP $code, retry $i"; sleep $(( i * 3 )); continue ;;
+      *) echo "  fspatch $p -> HTTP $code"; return 1 ;;
+    esac
+  done
+  echo "  fspatch gave up on $p (last HTTP $code)"
+  return 1
 }
 
 # target doc: titles/$TITLE_ID for movies, or a full DOC_PATH for series episodes
@@ -277,7 +289,11 @@ fi
 # A done episode whose vmirrors record does not exist is a false success: it carries a
 # flk:// link that can never resolve.
 mfields="$(jq -c '{fields: (to_entries | map({key, value: {arrayValue: {values: (.value | map({stringValue: .}))}}}) | from_entries)}' mirrors_merged.json)"
-fspatch "vmirrors/$ID" "$mfields"
+if ! fspatch "vmirrors/$ID" "$mfields"; then
+  pjstatus publish_ext failed fs_write "تعذر كتابة سجل المرايا في فايرستور (429 أو خطأ) — مش هيتعلّم خلص"
+  echo "ABORT: vmirrors/$ID write failed - refusing to write a play link"
+  exit 1
+fi
 mcode="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID")"
 mcount="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID" | jq '[.fields // {} | .[] | .arrayValue.values // [] | .[] | .stringValue | select(startswith("http") or startswith("tg://") or startswith("kd://") or startswith("mf://"))] | length' 2>/dev/null || echo 0)"
 if [ "$mcode" = 429 ]; then mcount=1; echo "vmirrors read-back skipped (reads 429); the write itself returned success"; fi
