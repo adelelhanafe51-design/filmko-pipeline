@@ -27,12 +27,14 @@ if (fs.existsSync(dir)) {
     if (j.fields?.published && plain(j.fields.published) === false) continue;
     const row = { id: eid };
     // الموسم والرقم من معرّف الحلقة (s01e006) لأن سجلات catadd مش فيها الحقول دي
-    const sm = eid.match(/^s(\d+)e(\d+)$/);
-    if (sm) {
-      row.season = Number(sm[1]);
-      row.number = Number(sm[2]);
-      row.name = Number(sm[1]) > 1 ? `الموسم ${Number(sm[1])} - الحلقة ${Number(sm[2])}` : `الحلقة ${Number(sm[2])}`;
-    }
+    // Adel 19:55 (7 Dec): مفيش حلقة تظهر برقم 0. الرقم = آخر مجموعة أرقام في المعرّف،
+    // واللي قبلها (لو موجودة) = الموسم. معرّف بلا أرقام = مش حلقة صالحة، يتخطى.
+    const nums = String(eid).match(/\d+/g) || [];
+    if (!nums.length) continue;
+    row.number = Number(nums[nums.length - 1]);
+    row.season = nums.length > 1 ? Number(nums[nums.length - 2]) : 1;
+    if (!row.number) continue;
+    row.name = row.season > 1 ? `الموسم ${row.season} - الحلقة ${row.number}` : `الحلقة ${row.number}`;
     for (const [k, v] of Object.entries(j.fields || {})) {
       if (k === "published") continue;
       const pv = plain(v);
