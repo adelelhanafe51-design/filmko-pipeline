@@ -3,6 +3,8 @@
 # env: GH_TOKEN (main repo owner PAT), REPO (main repo), GH_RD1, GH_RD2, GH_EXTRA (newline list of tokens). Tokens are never printed.
 set -u
 : > /tmp/accts.txt
+REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
+[ -n "$REPO" ] || { echo "accts: no REPO, nothing to list"; exit 0; }
 echo "$REPO|$GH_TOKEN" >> /tmp/accts.txt
 add() { t="${1:-}"; [ -n "$t" ] || return 0; o=$(GH_TOKEN="$t" gh api user -q .login 2>/dev/null) || return 0
   # كل أسماء ريبوهات الفليت (ahmed عنده filmko-videos، home عنده filmko-jobs): من غير كده
