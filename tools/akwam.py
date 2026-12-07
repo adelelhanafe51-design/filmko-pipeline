@@ -10,7 +10,7 @@
 التكرار ممنوع: مفتاح الكتالوج = sha1(اسم مُطبَّع|سنة|نوع) وأول حاجة بتتكتب هي اللي بتكسب،
 فالحارس الأول والتالت بيتشاركوا نفس المفتاح — اللي اتنزّل مرة مش هيتنزّل تاني.
 """
-import base64, json, os, re, ssl, subprocess, sys, time, hashlib, urllib.request, urllib.error, urllib.parse, unicodedata
+import base64, calendar, json, os, re, ssl, subprocess, sys, time, hashlib, urllib.request, urllib.error, urllib.parse, unicodedata
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36",
       "Accept-Language": "ar,en;q=0.8"}
@@ -755,8 +755,20 @@ def _moved_all():
     return _MOVED
 
 
+RETAKE_SECS = 3600   # لينك مات في fetch: الحارس يرجّع العمل مرة واحدة بعد ساعة بلينك طازة
+
+
+def _run_ts(v):
+    try:
+        return float(calendar.timegm(time.strptime(v, "%Y-%m-%dT%H:%M:%SZ")))
+    except Exception:
+        return 0.0
+
+
 def dispatched_before(item_id):
-    """fetch.yml بيسجّل عنوان التشغيلة fetch <id> — لو موجود في أي حساب يبقى اتبعت قبل كده؛ ولو اتنشر (moved في أي حساب) برضه"""
+    """fetch.yml بيسجّل عنوان التشغيلة fetch <id> — لو موجود في أي حساب يبقى اتبعت قبل كده؛ ولو اتنشر (moved في أي حساب) برضه.
+    استثناء واحد: تشغيلة واحدة فشلت وعدّى عليها ساعة → بنرجّع العمل مرة واحدة بلينك طازة (مفيش استنى لـredo_drain).
+    تشغيلتين (يعني اتعادت قبل كده) → مفيش إعادة تالتة، fallback على redo_drain زي ما هو."""
     if item_id in _moved_all():
         return True
     for repo, tok in _accts():
@@ -766,8 +778,17 @@ def dispatched_before(item_id):
             continue
         if repo not in _LOAD:
             _LOAD[repo] = sum(1 for x in runs if x.get("status") != "completed")
-        if any((x.get("display_title") or "") == "fetch " + item_id for x in runs):
-            return True
+        mine = [x for x in runs if (x.get("display_title") or "") == "fetch " + item_id]
+        if not mine:
+            continue
+        if len(mine) == 1:
+            x = mine[0]
+            if (x.get("status") == "completed"
+                    and (x.get("conclusion") or "") not in ("success", "skipped")
+                    and time.time() - _run_ts(x.get("created_at") or "") >= RETAKE_SECS):
+                log("   ~ إعادة محاولة بعد ساعة:", item_id, "- التشغيلة", x.get("id"), "فشلت:", x.get("conclusion"))
+                return False
+        return True
     return False
 
 
