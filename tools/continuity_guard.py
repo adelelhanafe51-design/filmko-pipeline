@@ -70,7 +70,7 @@ def main():
     cancelled = []
     for repo, tok in rows:
         st, rel = gh(tok, "GET", "repos/%s/releases?per_page=100" % repo)
-        for r in (rel.get("releases") or []):
+        for r in (rel if isinstance(rel, list) else (rel.get("releases") or [])):
             if not r["tag_name"].startswith("v-"):
                 continue
             a = age_min(r["created_at"])
