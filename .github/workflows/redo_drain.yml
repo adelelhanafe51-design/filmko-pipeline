@@ -20,6 +20,7 @@ jobs:
       REPO: ${{ github.repository }}
       RD2: ${{ secrets.GH_RD2 }}
       XTRA: ${{ secrets.GH_EXTRA }}
+      GH_FLEET: ${{ secrets.GH_FLEET }}
       T0: "2026-12-04T18:45:00Z"
       CAP: "20"
     steps:
@@ -30,12 +31,30 @@ jobs:
           for t in "$RD" "$RD2"; do [ -n "$t" ] && echo "::add-mask::$t"; done
           printf '%s\n' "$XTRA" | while read -r t; do [ -n "$t" ] && echo "::add-mask::$t"; done
           [ -s tools/redo_queue.tsv ] || { echo "queue empty"; exit 0; }
-          # account table: repo|token (a replica only counts when its fetch.yml exists)
+          # جدول الحسابات: GH_FLEET فيه كل الأسطول (repo|token) — نفس اللي app_build بيقراه.
+          # الشرط الوحيد: الحساب عنده توكن شغال وريبو فيه fetch.yml. مفيش شرط على اسم الريبو (ده اللي كان بيمنع ahmed).
           : > /tmp/accts.txt
           echo "$REPO|$WR" >> /tmp/accts.txt
-          add() { t="$1"; [ -n "$t" ] || return 0; o=$(GH_TOKEN="$t" gh api user -q .login 2>/dev/null) || return 0; GH_TOKEN="$t" gh api "repos/$o/filmko-pipeline/contents/.github/workflows/fetch.yml" -q .sha >/dev/null 2>&1 || return 0; echo "$o/filmko-pipeline|$t" >> /tmp/accts.txt; }
-          add "$RD"; add "$RD2"
-          while read -r t; do add "$t"; done <<< "$XTRA"
+          add_pair() {
+            _r="$1"; _t="$2"
+            [ -n "${_r:-}" ] && [ -n "${_t:-}" ] || return 1
+            cut -d'|' -f1 /tmp/accts.txt 2>/dev/null | grep -qxF "$_r" && return 1
+            GH_TOKEN="$_t" gh api "repos/$_r/contents/.github/workflows/fetch.yml" -q .sha >/dev/null 2>&1 || return 1
+            echo "$_r|$_t" >> /tmp/accts.txt
+            return 0
+          }
+          if [ -n "${GH_FLEET:-}" ]; then
+            while IFS='|' read -r _fr _ft; do
+              [ -n "${_ft:-}" ] || continue
+              echo "::add-mask::$_ft"
+              add_pair "$_fr" "$_ft" || true
+            done <<< "$GH_FLEET"
+          else
+            add() { _t="$1"; [ -n "$_t" ] || return 0; _o=$(GH_TOKEN="$_t" gh api user -q .login 2>/dev/null) || return 0; for _rn in filmko-pipeline filmko-videos filmko-jobs filmko-ext; do add_pair "$_o/$_rn" "$_t" && return 0; done; return 0; }
+            add "$RD"; add "$RD2"
+            while read -r _t; do add "$_t"; done <<< "$XTRA"
+          fi
+          echo "accounts: $(wc -l < /tmp/accts.txt)"; cut -d'|' -f1 /tmp/accts.txt
           : > /tmp/runs.tsv; : > /tmp/tags.txt; : > /tmp/load.txt
           while IFS='|' read -r r t; do
             GH_TOKEN="$t" gh api "repos/$r/actions/workflows/fetch.yml/runs?per_page=100" -q '.workflow_runs[]|[.display_title[6:],.status,.created_at]|@tsv' > /tmp/r1.tsv 2>/dev/null || continue
