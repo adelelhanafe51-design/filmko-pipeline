@@ -267,6 +267,17 @@ if [ "$mcode" = 429 ]; then mcount=1; echo "vmirrors read-back skipped (reads 42
 echo "vmirrors/$ID verified: $mcount url(s) before the play link"
 
 fields="$(jq -n "${jqargs[@]}" "$jqprog")"
+# الحلقة ما تظهرش في الكتالوج قبل ما لينك التشغيل يبقى شغال: المستند المختوم بيتكتب هنا وقت النشر.
+# (قبل كده كان الحارس بيكتبه وقت الإرسال، فكانت بتظهر حلقات من غير فيديو وبادج "لسه هتنزل".)
+if [ -n "${DOC_PATH:-}" ] && command -v node >/dev/null 2>&1 && [ -n "${FIREBASE_SA:-}" ] && [ -n "${SEAL_KEY:-}" ]; then
+  _ep="${DOC_PATH##*/}"; _tid="$(printf '%s' "$DOC_PATH" | cut -d/ -f2)"
+  _sn="$(printf '%s' "$_ep" | sed -n 's/^s\([0-9][0-9]*\)e[0-9][0-9]*$/\1/p')"
+  _en="$(printf '%s' "$_ep" | sed -n 's/^s[0-9][0-9]*e\([0-9][0-9]*\)$/\1/p')"
+  if [ -n "$_sn" ] && [ -n "$_en" ]; then
+    printf '%s' "{\"titleId\":\"$_tid\",\"season\":$_sn,\"number\":$_en,\"quality\":\"$(qlabel "$maxq")\"}" \
+      | node "$SCRIPT_DIR/episode_doc.mjs" 2>&1 | tail -2 || echo "WARN: episode doc create failed (links are still written)"
+  fi
+fi
 fspatch "$TARGET_DOC?$mask" "{\"fields\":$fields}"
 # published works sort first in every install: the app lists titles by plain createdAt (newest 30/60), and drafts made at
 # claim time fill the first page. Published titles get a createdAt 10 days ahead, so old installs show them all too.

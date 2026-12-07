@@ -1526,15 +1526,8 @@ def take_series(info, sec):
             break
         if not fs_claim(ep_id):
             break
-        body = json.dumps({"titleId": item_id, "season": e["season"], "number": e["number"],
-                           "name": "", "quality": "1080p"})
-        if not DRY:
-            r = subprocess.run(["node", "tools/episode_doc.mjs"], input=body, text=True,
-                               capture_output=True, env=dict(os.environ))
-            if r.returncode != 0:
-                log("   ! مستند الحلقة فشل:", sk, (r.stderr or "")[:120])
-                fs_unclaim(ep_id)
-                break
+        # مستند الحلقة مايتكتبش هنا: كان بيعمل سجل في الكتالوج قبل ما الفيديو ينزل،
+        # فالمستخدم يشوف "لسه هتنزل" والضغط مايعملش حاجة. بيتكتب وقت النشر (publish_ext).
         if not dispatch(ep_id, best["page"], e["url"], doc_path=doc):
             fs_unclaim(ep_id)
             break
