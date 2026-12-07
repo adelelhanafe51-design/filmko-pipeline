@@ -719,11 +719,19 @@ def _accts():
 _LOAD = {}
 
 
+_RUNS_CACHE = {}
+
+
 def _runs(repo, tok, per=60):
+    key = (repo, per)
+    if key in _RUNS_CACHE:
+        return _RUNS_CACHE[key]
     u = "https://api.github.com/repos/%s/actions/workflows/fetch.yml/runs?per_page=%d" % (repo, per)
     r = urllib.request.Request(u, headers={"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(r, timeout=30) as f:
-        return json.loads(f.read().decode()).get("workflow_runs", [])
+        out = json.loads(f.read().decode()).get("workflow_runs", [])
+    _RUNS_CACHE[key] = out
+    return out
 
 
 _MOVED = None
@@ -758,6 +766,29 @@ def dispatched_before(item_id):
         if any((x.get("display_title") or "") == "fetch " + item_id for x in runs):
             return True
     return False
+
+
+def _live_dispatched(item_id):
+    """تشغيلة حية (لسه ما خلصتش) للبند ده؟ في وضع meta دي بس اللي بتمنع إعادة الإرسال."""
+    if item_id in _moved_all():
+        return True
+    for repo, tok in _accts():
+        try:
+            runs = _runs(repo, tok)
+        except Exception:
+            continue
+        if repo not in _LOAD:
+            _LOAD[repo] = sum(1 for x in runs if x.get("status") != "completed")
+        if any((x.get("display_title") or "") == "fetch " + item_id and x.get("status") != "completed" for x in runs):
+            return True
+    return False
+
+
+def _disp_blocked(item_id):
+    """وضع meta: تشغيلة لسه شغالة أو البند منشور = ممنوع الإرسال. تشغيلة خلصت من غير نشر = البند لسه محتاج شغل."""
+    if MODE == "meta":
+        return _live_dispatched(item_id)
+    return dispatched_before(item_id)
 
 
 def _pick():
@@ -1520,7 +1551,7 @@ def take(info, sec):
         if RO[0]:
             fs_del("catalog/" + k)
         return "dead"
-    if dispatched_before("ak" + k[:10]):
+    if _disp_blocked("ak" + k[:10]):
         log("   = اتبعت قبل كده:", info["title"])
         return "dup"
     item_id = "ak" + k[:10]
