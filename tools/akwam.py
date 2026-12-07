@@ -10,7 +10,7 @@
 التكرار ممنوع: مفتاح الكتالوج = sha1(اسم مُطبَّع|سنة|نوع) وأول حاجة بتتكتب هي اللي بتكسب،
 فالحارس الأول والتالت بيتشاركوا نفس المفتاح — اللي اتنزّل مرة مش هيتنزّل تاني.
 """
-import json, os, re, ssl, subprocess, sys, time, hashlib, urllib.request, urllib.error, urllib.parse, unicodedata
+import base64, json, os, re, ssl, subprocess, sys, time, hashlib, urllib.request, urllib.error, urllib.parse, unicodedata
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36",
       "Accept-Language": "ar,en;q=0.8"}
@@ -768,6 +768,47 @@ def dispatched_before(item_id):
     return False
 
 
+def _rel_tag_any(tag):
+    """الإصدار موجود في أي حساب من الفليت؟ (مش ريبو الحارس بس) — أي خطأ غير 404 = نعتبره موجود"""
+    for repo, tok in _accts():
+        u = "https://api.github.com/repos/%s/releases/tags/%s" % (repo, tag)
+        try:
+            r = urllib.request.Request(u, headers={"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(r, timeout=20):
+                return True
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                return True
+        except Exception:
+            return True
+    return False
+
+
+def gh_claim(item_id):
+    """قفل منع التكرار في الريبو نفسه: commit لملف tools/claims/<id>.lock.
+    201 = خدناه. 409/422 = حد خده قبله. أي خطأ تاني = مانمنعش العمل (زي سلوك fs_claim)."""
+    if DRY or not (GH and REPO):
+        return True
+    path = "tools/claims/%s.lock" % item_id
+    u = "https://api.github.com/repos/%s/contents/%s" % (REPO, path)
+    payload = json.dumps({"message": "claim " + item_id,
+                          "content": base64.b64encode(json.dumps({"by": MODE, "at": int(time.time())}).encode()).decode()}).encode()
+    r = urllib.request.Request(u, data=payload, method="PUT",
+                               headers={"Authorization": "Bearer " + GH, "Accept": "application/vnd.github+json",
+                                        "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(r, timeout=30).read()
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code in (409, 422):
+            return False
+        log("  ! gh claim", e.code)
+        return True
+    except Exception as e:
+        log("  ! gh claim", e)
+        return True
+
+
 def _live_dispatched(item_id):
     """تشغيلة حية (لسه ما خلصتش) للبند ده؟ في وضع meta دي بس اللي بتمنع إعادة الإرسال."""
     if item_id in _moved_all():
@@ -1412,6 +1453,13 @@ def take_series(info, sec):
         if not best:
             log("   ! حلقة %s: مفيش لينك شغال، هتتأجل وبعدها مش هننزل (الترتيب إجباري)" % sk)
             break
+        if _rel_tag_any("v-" + ep_id):
+            log("   ~ حلقة %s: منشورة بالفعل على حساب من الفليت" % sk)
+            have += 1
+            continue
+        if not gh_claim(ep_id):
+            log("   ~ حلقة %s: محجوزة (claim موجود)" % sk)
+            break
         if not fs_claim(ep_id):
             break
         body = json.dumps({"titleId": item_id, "season": e["season"], "number": e["number"],
@@ -1540,8 +1588,8 @@ def take(info, sec):
         log("   = اتبعت قبل كده:", info["title"])
         return "dup"
     item_id = "ak" + k[:10]
-    if GH and REPO and _rel_published(item_id):
-        log("   = منشور بالفعل (إصدار v- موجود):", info["title"])
+    if _rel_tag_any("v-" + item_id):
+        log("   = منشور بالفعل (إصدار v- موجود في حساب من الفليت):", info["title"])
         return "dup"
     # أعلى جودة = أكبر ملف حقيقي بيفتح. الحجم هو الإشارة الأصدق (بعض السيرفرات بتحط الجودة
     # في الاسم وبعضها لأ)، وترتيب الجودة بيكسر التعادل.
@@ -1560,6 +1608,9 @@ def take(info, sec):
         if RO[0]:
             fs_del("catalog/" + k)
         return "dead"
+    if not gh_claim(item_id):
+        log("   = محجوز (ملف claim موجود في الريبو):", info["title"])
+        return "dup"
     if not fs_claim(k):
         log("   = حارس تاني أخد نفس العمل في نفس اللحظة:", info["title"])
         return "dup"

@@ -5,9 +5,13 @@ set -u
 : > /tmp/accts.txt
 echo "$REPO|$GH_TOKEN" >> /tmp/accts.txt
 add() { t="${1:-}"; [ -n "$t" ] || return 0; o=$(GH_TOKEN="$t" gh api user -q .login 2>/dev/null) || return 0
-  r="$o/filmko-pipeline"; [ "${r,,}" = "${REPO,,}" ] && return 0
-  GH_TOKEN="$t" gh api "repos/$r/contents/.github/workflows/fetch.yml" -q .sha >/dev/null 2>&1 || return 0
-  grep -qiF "$r|" /tmp/accts.txt || echo "$r|$t" >> /tmp/accts.txt; }
+  # كل أسماء ريبوهات الفليت (ahmed عنده filmko-videos، home عنده filmko-jobs): من غير كده
+  # الحارس مايشوفش إصدارات الحساب التاني ويبقى التكرار ممكن
+  for nm in filmko-pipeline filmko-videos filmko-jobs; do
+    r="$o/$nm"; [ "${r,,}" = "${REPO,,}" ] && continue
+    GH_TOKEN="$t" gh api "repos/$r/contents/.github/workflows/fetch.yml" -q .sha >/dev/null 2>&1 || continue
+    grep -qiF "$r|" /tmp/accts.txt || echo "$r|$t" >> /tmp/accts.txt
+  done; }
 add "${GH_RD1:-}"; add "${GH_RD2:-}"
 while read -r t; do add "$t"; done <<< "${GH_EXTRA:-}"
 echo "accts: $(wc -l < /tmp/accts.txt)"
