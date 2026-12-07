@@ -808,8 +808,9 @@ def gh_claim(item_id):
                 with urllib.request.urlopen(g, timeout=20) as f:
                     d = json.loads(f.read().decode())
             except Exception:
-                log("  ! gh claim 422 (الملف مش موجود) — بنكمل")
-                return True
+                # الملف مش موجود بس الـPUT اترفض (422): نجرّب قفل بالـref — إنشاء ref ذرّي
+                # ومابيعملش commits، وبيشتغل بنفس صلاحية contents
+                return _ref_claim(item_id)
             # القفل مش أبدي: لو عدّى CLAIM_TTL_H ساعة من غير نشر، البند يرجع للطابور
             # (قفل سايب من تشغيلة فشلت مكانش هيمنع العنصر للأبد)
             try:
@@ -835,6 +836,40 @@ def gh_claim(item_id):
         return True
     except Exception as e:
         log("  ! gh claim", e)
+        return True
+
+
+_HEAD_SHA = {}
+
+
+def _ref_claim(item_id):
+    """قفل بديل: refs/claims/<id> — إنشاء الـref ذرّي (201 = خدناه، 422 = موجود)."""
+    if DRY or not (GH and REPO):
+        return True
+    if REPO not in _HEAD_SHA:
+        u0 = "https://api.github.com/repos/%s/git/ref/heads/main" % REPO
+        try:
+            r0 = urllib.request.Request(u0, headers={"Authorization": "Bearer " + GH, "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(r0, timeout=20) as f0:
+                _HEAD_SHA[REPO] = json.loads(f0.read().decode())["object"]["sha"]
+        except Exception as e0:
+            log("  ! ref claim head", str(e0)[:60])
+            return True
+    u = "https://api.github.com/repos/%s/git/refs" % REPO
+    payload = json.dumps({"ref": "refs/claims/" + item_id, "sha": _HEAD_SHA[REPO]}).encode()
+    r = urllib.request.Request(u, data=payload, method="POST",
+                               headers={"Authorization": "Bearer " + GH, "Accept": "application/vnd.github+json",
+                                        "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(r, timeout=30).read()
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code == 422:
+            return False
+        log("  ! ref claim", e.code)
+        return True
+    except Exception as e:
+        log("  ! ref claim", str(e)[:60])
         return True
 
 
