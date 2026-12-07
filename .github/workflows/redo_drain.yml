@@ -55,11 +55,12 @@ jobs:
             while read -r _t; do add "$_t"; done <<< "$XTRA"
           fi
           echo "accounts: $(wc -l < /tmp/accts.txt)"; cut -d'|' -f1 /tmp/accts.txt
-          : > /tmp/runs.tsv; : > /tmp/tags.txt; : > /tmp/load.txt
+          : > /tmp/runs.tsv; : > /tmp/tags.txt; : > /tmp/load.txt; : > /tmp/hourly.txt
           while IFS='|' read -r r t; do
             GH_TOKEN="$t" gh api "repos/$r/actions/workflows/fetch.yml/runs?per_page=100" -q '.workflow_runs[]|[.display_title[6:],.status,.created_at]|@tsv' > /tmp/r1.tsv 2>/dev/null || continue
             cat /tmp/r1.tsv >> /tmp/runs.tsv
             n=$(awk -F'\t' '$2!="completed"' /tmp/r1.tsv | wc -l); echo "$n $r" >> /tmp/load.txt
+            h=$(awk -F'\t' -v c="$(date -u -d '-60 min' +%Y-%m-%dT%H:%M:%SZ)" '$3>=c' /tmp/r1.tsv | wc -l); echo "$h $r" >> /tmp/hourly.txt
             GH_TOKEN="$t" gh release list -R "$r" -L 300 --json tagName -q '.[].tagName' >> /tmp/tags.txt 2>/dev/null || true
           done < /tmp/accts.txt
           cat /tmp/load.txt
@@ -77,13 +78,21 @@ jobs:
             grep -qxF "det-$id" /tmp/tags.txt && continue
             awk -F'\t' -v i="$id" -v t="$T0" '$1==i && $3>t{f=1} END{exit !f}' /tmp/runs.tsv && continue
             left=$((left+1))
-            best=$(sort -n /tmp/load.txt | head -1); bn=${best%% *}; br=${best#* }
-            [ "$bn" -lt "$CAP" ] || continue
+            # سقف الساعة لكل ريبو: fetch.yml بيرفض أي dispatch لو الريبو عدّى 20 تشغيلة في آخر ساعة (loop guard)
+            bn=""; br=""; _h=0
+            while read -r _l _r; do
+              [ -n "${_r:-}" ] || continue
+              [ "$_l" -lt "$CAP" ] || continue
+              _hr=$(awk -v r="$_r" '$2==r{print $1}' /tmp/hourly.txt | head -1); [ -n "${_hr:-}" ] || _hr=0
+              [ "$_hr" -lt 20 ] || continue
+              bn="$_l"; br="$_r"; _h="$_hr"; break
+            done < <(sort -n /tmp/load.txt)
+            [ -n "$br" ] || { echo "hourly cap on every account ($(cat /tmp/hourly.txt | tr '\n' ' ')) - waiting for the next minute"; break; }
             tok=$(grep -F "$br|" /tmp/accts.txt | head -1 | cut -d'|' -f2-)
             args=(-f "id=$id" -f "url=$url" -f detach=1)
             [ -n "$doc" ] && args+=(-f "doc_path=$doc")
             [ -n "$ref" ] && args+=(-f "referer=$ref")
-            GH_TOKEN="$tok" gh workflow run fetch.yml -R "$br" "${args[@]}" && { echo "dispatched $id on $br (load $bn)"; n=$((n+1)); sed -i "s#^$bn $br\$#$((bn+1)) $br#" /tmp/load.txt; } || echo "dispatch failed $id on $br"
+            GH_TOKEN="$tok" gh workflow run fetch.yml -R "$br" "${args[@]}" && { echo "dispatched $id on $br (load $bn, hour $((_h+1))/20)"; n=$((n+1)); sed -i "s#^$bn $br\$#$((bn+1)) $br#" /tmp/load.txt; sed -i "s#^$_h $br\$#$((_h+1)) $br#" /tmp/hourly.txt; } || echo "dispatch failed $id on $br"
             sleep 2
           done < tools/redo_queue.tsv
           echo "dispatched $n, still queued $left"
