@@ -435,9 +435,18 @@ catadd_need=0; catadd_ok=0
 if [ "${DRY_RUN:-1}" != 1 ] && [ -n "${KFIN:-}" ] && { [ "$FS_DOWN" = 1 ] || [ -z "${DOC_PATH:-}" ] || { [ -n "${DOC_PATH:-}" ] && [ -z "${DOC_PATH_GATED:-}" ]; } || case "$mask" in *published*) true;; *) false;; esac; }; then
   catadd_need=1
   catadd_kind="movie"; printf '%s' "$TARGET_DOC" | grep -q '/episodes/' && catadd_kind="series"
-  jq -n --arg id "$ID" --arg doc "$TARGET_DOC" --arg title "$PARENT_TITLE" --argjson fields "$fields" --slurpfile vm mirrors_merged.json --arg k "$KFIN" --argjson ts "$(date +%s)" --arg nm "${NAME:-}" --arg kind "$catadd_kind" \
+  # (Adel 20:44) الاسم الحقيقي للعنوان: لو NAME مش متبعت، نجيبه من ميتاداتا المصدر بالـid المحسوب،
+  # وإلا السجل بيتسجل باسم معرّفه والعنوان مايدخلش الفهرس أبدًا.
+  tseed_name="${NAME:-}"; tseed_year=""; tseed_sec=""
+  if [ -z "$tseed_name" ]; then
+    _meta="$(python3 "$SCRIPT_DIR/title_name_from_meta.py" "${TITLE_ID:-$ID}" 2>/dev/null || true)"
+    if [ -n "$_meta" ]; then
+      IFS=$'\t' read -r tseed_name tseed_year _mk tseed_sec <<< "$_meta" || true
+    fi
+  fi
+  jq -n --arg id "$ID" --arg doc "$TARGET_DOC" --arg title "$PARENT_TITLE" --argjson fields "$fields" --slurpfile vm mirrors_merged.json --arg k "$KFIN" --argjson ts "$(date +%s)" --arg nm "$tseed_name" --arg yr "$tseed_year" --arg sec "$tseed_sec" --arg kind "$catadd_kind" \
     '{id:$id,doc:$doc,title:$title,fields:$fields,vm:$vm[0],k:$k,ts:$ts}
-     + (if $nm != "" then {tseed:{id:$title,type:$kind,section:(if $kind == "series" then "ar_series" else "ar_movie" end),name:$nm,poster:"",year:""}} else {} end)' > "catadd-$ID.json" \
+     + (if $nm != "" then {tseed:{id:$title,type:$kind,section:(if $sec != "" then $sec elif $kind == "series" then "ar_series" else "ar_movie" end),name:$nm,poster:"",year:$yr}} else {} end)' > "catadd-$ID.json" \
   && { gh release view catadd -R "$CATADD_REPO" >/dev/null 2>&1 || gh release create catadd -R "$CATADD_REPO" -t catadd -n "static catalog feed" --prerelease >/dev/null 2>&1 || true; } \
   && for i in 1 2 3; do gh release upload catadd "catadd-$ID.json" -R "$CATADD_REPO" --clobber >/dev/null 2>&1 && { catadd_ok=1; echo "catadd-$ID.json uploaded (static catalog feed -> $CATADD_REPO)"; break; }; sleep 5; done \
   || echo "WARN: catalog feed for $ID not uploaded"

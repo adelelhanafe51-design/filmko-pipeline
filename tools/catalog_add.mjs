@@ -13,7 +13,28 @@ if (!adds.length && !process.env.REORDER) { console.log('no catadd files: nothin
 if (!KEY) { console.error('SEAL_KEY missing'); process.exit(1); }
 const seedFile = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return []; } };
 // cat_seed.json = 60 عنوان قديم، cat_seed_auto.json = كل عمل بيحجزه الحارس (اسم/سنة/بوستر/tmdb من TMDb) فلا حاجة لقراءة Firestore
-const seed = Object.fromEntries([...seedFile('tools/cat_seed.json'), ...seedFile('tools/cat_seed_auto.json')].map((t) => [t.id, t]));
+// cat_meta_tmdb.json = ميتاداتا TMDb أولاً (اسم عربي/إنجليزي، سنة، بوستر، نوع) ومصدرها مسجل في metaSrc.
+// ترتيب المستخدم: TMDb قبل المصدر الأساسي، فبنجمعها الأخيرة عشان تفوز عند التعارض.
+const seed = Object.fromEntries([...seedFile('tools/cat_seed.json'), ...seedFile('tools/cat_seed_auto.json'), ...Object.values(seedFile('tools/cat_meta_tmdb.json'))].map((t) => [t.id, t]));
+// الاسم الحقيقي من ميتاداتا المصدر: الـid محسوب من sha1(norm(title)|year|kind)، فبنعيد الحساب ونطابق.
+// (Adel 20:44) العنوان اللي بيتنشر من غير NAME كان بيتسجل باسم معرّفه، فالتطبيق يعرض "akdfe2e07748".
+import crypto from 'node:crypto';
+const _norm = (x) => (x || '').normalize('NFKD').replace(/[\u064B-\u0652\u0640]/g, '').toLowerCase().replace(/[^0-9a-z\u0621-\u064A]+/g, ' ').replace(/\s+/g, ' ').trim();
+const _base = (x) => (x || '').replace(/\s*(?:[-\u2013\u2014:|]\s*)?(?:الموسم\s+(?:الاول|الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|\d+)|season\s*\d+)\s*$/i, '').trim();
+const _ck = (title, year, kind) => crypto.createHash('sha1').update(`${_norm(kind === 'series' ? _base(title) : title)}|${year || ''}|${kind}`).digest('hex').slice(0, 20);
+const srcNames = {};
+try {
+  const lines = fs.readFileSync('tools/items_meta_dls.tsv', 'utf8').split('\n');
+  const head = (lines.shift() || '').split('\t');
+  const iu = head.indexOf('title'), iy = head.indexOf('year'), ik = head.indexOf('kind'), is = head.indexOf('section');
+  for (const ln of lines) {
+    if (!ln.trim()) continue;
+    const c = ln.split('\t');
+    const id = 'ak' + _ck(c[iu] || '', c[iy] || '', c[ik] || '');
+    if (iu >= 0 && !srcNames[id]) srcNames[id] = { name: (c[iu] || '').trim(), year: (c[iy] || '').trim(), kind: c[ik] || '', section: c[is] || '' };
+  }
+  console.log('source names loaded:', Object.keys(srcNames).length);
+} catch (e) { console.log('items_meta_dls unreadable:', e.message); }
 const idx = await get('index.json'); if (!idx || !Array.isArray(idx.titles)) { console.error('live index.json unreadable: abort, nothing written'); process.exit(1); }
 const before = JSON.stringify(idx.titles);
 const oldIds = new Set(idx.titles.map((t) => t.id));
@@ -26,7 +47,8 @@ for (const a of adds) {
   // ممنوع النشر يقف بسبب غياب البذرة (أمر عادل 4:21): لو مفيش بذرة ولا tseed،
   // نضيف العمل بمعرّفه كاسم مؤقت لحد ما الاسم الحقيقي يرجع من Firestore ويُصحح.
   // no seed: infer the kind from the doc path so a series is never filed as a movie
-  const s = seed[tid] || a.tseed || { id: tid, type: (isEp ? 'series' : 'movie'), section: (isEp ? 'ar_series' : 'ar_movie'), name: tid, poster: '', year: '', story: '' };
+  const _sn = srcNames[tid];
+  const s = seed[tid] || a.tseed || { id: tid, type: (_sn && _sn.kind) || (isEp ? 'series' : 'movie'), section: (_sn && _sn.section) || (isEp ? 'ar_series' : 'ar_movie'), name: (_sn && _sn.name) || tid, poster: '', year: (_sn && _sn.year) || '', story: '' };
   if (isEp) {
     const epId = a.doc.split('/').pop();
     const ef = epFiles[tid] || (epFiles[tid] = (await get(`e/${tid}.json`)) || { eps: [] });
@@ -62,6 +84,11 @@ console.log('order sample (first 5):', out.titles.slice(0, 5).map((t) => t.id + 
 // guard: every old entry must still be there, byte-identical
 const keep = JSON.stringify(out.titles.filter((t) => oldIds.has(t.id)).sort((x, y) => x.id < y.id ? -1 : 1)), was = JSON.stringify([...idx.titles].sort((x, y) => x.id < y.id ? -1 : 1));
 if (keep !== was || out.titles.length !== idx.titles.length + newTitles.length) { console.error('VERIFY FAIL: old entries changed, nothing written'); process.exit(2); }
+// حارس (Adel 20:44): كل اسم مختوم في الفهرس الجديد لازم يفك بالمفتاح، وإلا مفيش كتابة خالص.
+let _ok = 0;
+for (const t of out.titles) { try { sealDec(KEY, t.id, t.d._c); _ok++; } catch {} }
+console.log(`SEAL_OK ok=${_ok} total=${out.titles.length} new=${newTitles.length}`);
+if (_ok !== out.titles.length) { console.error('VERIFY FAIL: a sealed title name does not decrypt, nothing written'); process.exit(3); }
 for (const [tid, ef] of Object.entries(epFiles)) put(`e/${tid}.json`, ef);
 // اكتب الفهرس في كل دورة حتى لو مفيش إضافات: من غيره work/cat/index.json بيغيب، فالخطوة اللي بعده
 // (cat_index_from_moved) بتفشل، وcat_km والحارسين وapp.json والنشر كلهم بيتخطوا — يعني الكتالوج بيقف ساكن بين الإضافات.
