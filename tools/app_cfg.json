@@ -1,0 +1,16 @@
+{
+  "cfg": {
+    "latestCode": 156,
+    "latestName": "2.8.71",
+    "minCode": 156,
+    "apkUrl": "https://github.com/aaaaaaaaaaaaaana-tech/filmko-jobs/releases/download/app-latest/filmko.apk",
+    "apkSha256": "cb8dd38063b57e1e6d860ebbcad0eb3d6e70460431cf9c70c8ac520881466aaf",
+    "apkSize": 7884919,
+    "certSha256": "59b4ce7c7b5c230472888e229ec6eaf92e1a5ef60e6156b3a70d83458bdff117",
+    "notesAr": "تحديث مهم",
+    "notesAdminAr": "تحديث مهم",
+    "apkUrls": [
+      "https://github.com/aaaaaaaaaaaaaana-tech/filmko-jobs/releases/download/app-latest/filmko.apk"
+    ]
+  }
+}

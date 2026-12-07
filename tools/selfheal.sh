@@ -39,10 +39,20 @@ selfheal_start() { # $1 = workflow file
 
 selfheal_on_fail() { # $1 = workflow file
   local wf="$1" n run_sha main_sha
+  # حارس قطع المدة بيسجّل إن الفشل نهائي (محتاج مصدر تاني): إعادة التشغيل هترجع نفس الملف القصير.
+  if [ "${GUARD_TERMINAL:-0}" = 1 ]; then echo "guard marked this failure terminal (needs a different source) - not re-dispatching"; return 0; fi
   run_sha="$(sh_short "${GITHUB_SHA:-}")"; main_sha="$(sh_short "$(sh_main_sha)")"
   n="$(gh run list -R "$GITHUB_REPOSITORY" -w "$wf" -L 20 --json createdAt --jq '[.[]|select(.createdAt > ((now-3600)|todate))]|length' 2>/dev/null || echo 99)"
   case "$n" in ''|*[!0-9]*) n=99 ;; esac
-  if [ "$n" -ge 4 ]; then echo "already $n runs in the last hour — not re-dispatching (loop guard)"; return 0; fi
+  if [ "$n" -ge 4 ]; then
+    # الحارس مش بيسيب الشغل واقف: بيستنى شوية ويعدّ تاني، ولو لسه زحمة بيسجّل إنه هيرجع
+    # في الدورة الجاية بدل ما يرمي المحاولة.
+    echo "already $n runs in the last hour - waiting 240s then re-checking (not dropping the retry)"
+    sleep 240
+    n="$(gh run list -R "$GITHUB_REPOSITORY" -w "$wf" -L 20 --json createdAt --jq '[.[]|select(.createdAt > ((now-3600)|todate))]|length' 2>/dev/null || echo 99)"
+    case "$n" in ''|*[!0-9]*) n=99 ;; esac
+    if [ "$n" -ge 6 ]; then echo "still $n runs in the last hour after waiting - re-dispatch deferred to the next drain tick"; return 0; fi
+  fi
   echo "failed on $run_sha (main $main_sha) — re-dispatching on main, attempt $((n+1))/4"
   sh_dispatch "$wf" || echo "re-dispatch failed"
 }

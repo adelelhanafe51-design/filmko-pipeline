@@ -19,10 +19,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      # GH_PAT is read-only here (403 on workflow dispatch); the workflow token has contents+actions write
-      GH_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
       GH_RD1: ${{ secrets.GH_RD1 }}
       GH_RD2: ${{ secrets.GH_RD2 }}
+      GH_EXTRA: ${{ secrets.GH_EXTRA }}
       REPO: ${{ github.repository }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
     steps:
@@ -42,10 +42,32 @@ jobs:
       - name: refill (keep 6 films in flight; one start as soon as a slot frees)
         if: always()
         continue-on-error: true
-        run: bash tools/refill.sh
+        run: bash tools/accts.sh && bash tools/refill.sh
       - name: watchdog (make silent stalls visible in pjstatus)
         if: always()
         run: python3 tools/watchdog.py || echo "watchdog failed (ignored)"
+      - name: refresh the repo-side queue mirror (pqueue -> state/queue.tsv, no sealed links)
+        if: always()
+        continue-on-error: true
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+          SEAL_KEY: ${{ secrets.SEAL_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          [ -n "${FIREBASE_SA:-}" ] || { echo "no service account"; exit 0; }
+          node tools/queue_mirror.mjs || echo "mirror skipped (Firestore unreachable)"
+          git config user.name "queue-mirror"; git config user.email "queue@local"
+          git add state/queue.tsv 2>/dev/null || true
+          git diff --cached --quiet && { echo "queue mirror: unchanged"; exit 0; }
+          git commit -qm "queue mirror: pqueue -> state/queue.tsv (page urls only)"
+          for i in 1 2 3; do
+            git push -q "https://x:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" HEAD:main && { echo "queue mirror pushed"; exit 0; }
+            git fetch -q origin main || true
+            git rebase -q origin/main >/dev/null 2>&1 || git rebase --abort >/dev/null 2>&1 || true
+            sleep $((i * 3))
+          done
+          echo "queue mirror push failed (kept for next run)"
       - name: self-heal (retry on latest main)
         if: failure()
         env:

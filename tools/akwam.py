@@ -167,6 +167,9 @@ def fs_set(path, m, merge=True):
     return fs(path, "PATCH", {"fields": fields})
 
 
+CLAIM_TTL_MS = 45 * 60 * 1000   # أقدم من كده = عملية اتقتلت: القفل بيتبدل، مش بيفضل يمنع للأبد
+
+
 def fs_claim(key):
     """قفل ذرّي: إنشاء مستند claims/<key> — لو موجود (409) يبقى حارس تاني أخد العمل في نفس اللحظة."""
     if DRY or not (PROJ and TOK):
@@ -179,11 +182,63 @@ def fs_claim(key):
         return True
     except urllib.error.HTTPError as e:
         if e.code == 409:
-            return False
+            # القفل موجود: ممكن يكون لعملية حية، وممكن يكون سايب من عملية اتقتلت.
+            return _claim_on_409(key)
         log("  ! claim", e.code)
         return True
     except Exception as e:
         log("  ! claim", e)
+        return True
+
+
+def _claim_on_409(key):
+    """القفل موجود: بنقراه مرة واحدة. لو عمره أقل من المدة يبقى شغل حي ونسيبه.
+    لو أقدم من المدة (عملية اتقتلت) بناخده بشرط إنه ما اتغيرش من وقت القراءة، وبنكتب سطر لوج بالتفاصيل."""
+    try:
+        d = fs("claims/" + key)
+    except Exception as e:
+        log("  ! مش قادر أقرا القفل — بكمل زي الأول:", str(e)[:60])
+        return True
+    if not d or "fields" not in d:
+        log("  ! القفل مش مقروء — بكمل زي الأول")
+        return True
+    f = d.get("fields") or {}
+    try:
+        old_at = int((f.get("at") or {}).get("integerValue") or 0)
+    except Exception:
+        old_at = 0
+    old_by = (f.get("by") or {}).get("stringValue") or ""
+    age = int(time.time() * 1000) - old_at
+    if old_at > 0 and age < CLAIM_TTL_MS:
+        return False
+    log("  = قفل قديم على", key, "— عمره", age // 60000, "دقيقة، صاحبه", old_by, "at", old_at, "— باخده")
+    return _claim_take_stale(key, str(d.get("updateTime") or ""), old_at, old_by)
+
+
+def _claim_take_stale(key, upd, old_at, old_by):
+    """بياخد القفل القديم بشرط updateTime: لو حارس تاني سبقنا في نفس اللحظة الشرط بيفشل وما بناخدش العمل.
+    مفيش حذف خالص — بنكتب at جديد وby جديد ونسجّل stolenFrom/staleAt."""
+    from urllib.parse import quote
+    now = int(time.time() * 1000)
+    mask = "&".join("updateMask.fieldPaths=" + x for x in ("at", "by", "stolenFrom", "staleAt"))
+    q = "?%s&currentDocument.exists=true&currentDocument.updateTime=%s" % (mask, quote(upd, safe=""))
+    url = "https://firestore.googleapis.com/v1/projects/%s/databases/(default)/documents/claims/%s%s" % (PROJ, key, q)
+    body = json.dumps({"fields": {"at": fsv(now), "by": fsv(MODE),
+                                  "stolenFrom": fsv(old_by or ""), "staleAt": fsv(int(old_at or 0))}}).encode()
+    r = urllib.request.Request(url, data=body, method="PATCH",
+                               headers={"Authorization": "Bearer " + TOK, "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(r, timeout=30).read()
+        log("  + خدت القفل القديم:", key, "— بقى باسم", MODE)
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 409, 412):
+            log("  ! القفل القديم اتغير قبل ما أخده (%s) — سيبت العمل" % e.code)
+            return False
+        log("  ! خد القفل القديم فشل:", e.code, "— بكمل زي الأول")
+        return True
+    except Exception as e:
+        log("  ! خد القفل القديم فشل:", str(e)[:60], "— بكمل زي الأول")
         return True
 
 
@@ -243,11 +298,43 @@ DEFAULTS = {"on": True, "oldOn": False, "nameOn": True,
             "s_am": True, "s_fm": True, "s_as": True, "s_fs": True, "oldPages": "{}"}
 
 
+CFG_MIRROR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cfg_lastgood.json")
+# الحقول اللي الحراس بتقراها من config/akwam كبوابة. بتتنسخ في المستودع مع كل قراءة ناجحة،
+# فلو Firestore ردّت 429 الحراس بيكملوا بنفس الإعدادات بالظبط بدل ما يقفوا.
+CFG_KEYS = ("on", "oldOn", "nameOn", "nameState", "nameReq",
+            "s_am", "s_fm", "s_as", "s_fs", "url1", "url2", "url3")
+
+
+def cfg_mirror(c):
+    """نسخة المستودع من إعدادات الحراس. ممنوع تفشل أو توقف الحارس، وممنوع تمسح مفتاح مش في الرد."""
+    try:
+        old = json.load(open(CFG_MIRROR, encoding="utf-8"))
+        if not isinstance(old, dict):
+            old = {}
+    except Exception:
+        old = {}
+    keep = dict(old)
+    for k in CFG_KEYS:
+        v = c.get(k)
+        if isinstance(v, bool) or isinstance(v, (int, str)):
+            keep[k] = v
+    if keep != old:
+        try:
+            tmp = CFG_MIRROR + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(keep, f, ensure_ascii=False, sort_keys=True)
+            os.replace(tmp, CFG_MIRROR)
+            log("cfg mirror: كتبت %s (%d مفتاح)" % (os.path.basename(CFG_MIRROR), len(keep)))
+        except Exception as e:
+            log("  ! cfg mirror", str(e)[:60])
+
+
 def cfg():
     """إعدادات الحراس. لو المستند مش موجود بنعمله بقيم آمنة (الحارس واقف)، ولو الكتابة
     فشلت بنكمل بالقيم الافتراضية بدل ما الحراس يقفوا من غير سبب."""
     c = fs_get_fields("config/akwam")
     if c:
+        cfg_mirror(c)
         return c
     if LAST_FS_CODE[0] != 404:
         # قراءة فشلت بخطأ مؤقت (مش "المستند مش موجود"): ممنوع نكتب القيم الافتراضية فوق إعدادات المستخدم
@@ -283,6 +370,146 @@ def cfg_set(**kw):
     fs_set("config/akwam", kw)
 
 
+# حالة الحارس اللي لازم تعيش من غير قراءة Firestore (قراءة 429): مؤشر الصفحات في المستودع نفسه
+STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "akwam_state.json")
+
+
+def state_get():
+    try:
+        d = json.load(open(STATE, encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def state_put(**kw):
+    d = state_get()
+    d.update(kw)
+    try:
+        tmp = STATE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(tmp, STATE)
+    except Exception as e:
+        log("  ! state write:", str(e)[:60])
+
+
+# ---------------------------------------------------------------- الكتالوج الثابت
+# التطبيق بيعرض من الكتالوج الثابت /cat (index.json + e/<id>.json). الحارس بيقرا منه
+# منع التكرار وحالة الحلقات بدل Firestore، عشان مسار المسلسل يشتغل حتى وقراءة
+# Firestore واقفة (429) — الكتابة بس هي اللي محتاجة القاعدة.
+CAT_BASE = (os.environ.get("CAT_BASE") or "https://filmko-main.web.app/cat/").rstrip("/") + "/"
+_CAT = {}
+
+
+def _cat_json(name):
+    u = CAT_BASE + name + "?x=%d" % int(time.time() * 1000)
+    try:
+        r = urllib.request.Request(u, headers={"Cache-Control": "no-cache", "User-Agent": "filmko-guard"})
+        with urllib.request.urlopen(r, timeout=30) as f:
+            return json.loads(f.read().decode() or "{}")
+    except Exception as e:
+        log("  ! كتالوج ثابت:", name, str(e)[:60])
+        return None
+
+
+def cat_seen_keys():
+    """مفاتيح الكتالوج المنشورة من /cat الحي — منع التكرار بدون أي قراءة Firestore"""
+    if "seen" not in _CAT:
+        _CAT["seen"] = set(str(t.get("id") or "")[2:] for t in cat_index() if str(t.get("id") or "").startswith("ak"))
+    return _CAT["seen"]
+
+
+def cat_index():
+    if "idx" not in _CAT:
+        _CAT["idx"] = ((_cat_json("index.json") or {}).get("titles")) or []
+    return _CAT["idx"]
+
+
+def cat_eps(tid):
+    k = ("e", tid)
+    if k not in _CAT:
+        _CAT[k] = ((_cat_json("e/%s.json" % tid) or {}).get("eps")) or []
+    return _CAT[k]
+
+
+def cat_have(tid):
+    """حالة حلقات المسلسل من الكتالوج الثابت: {(موسم، رقم): فيها لينك تشغيل؟}"""
+    out = {}
+    for e in cat_eps(tid):
+        m = re.match(r"s(\d+)e(\d+)$", str(e.get("id") or ""))
+        if m:
+            out[(int(m.group(1)), int(m.group(2)))] = any(re.match(r"^play\d+$", str(k)) for k in (e.get("d") or {}))
+    return out
+
+
+def cat_plain(tid, sealed):
+    """فك بصمة مدخل الكتالوج بمفتاح التطبيق نفسه (node + SEAL_KEY)"""
+    if not (os.environ.get("SEAL_KEY") and sealed):
+        return {}
+    try:
+        r = subprocess.run(["node", "tools/sealdec.mjs", str(tid), str(sealed)],
+                           capture_output=True, text=True, timeout=60)
+        return json.loads(r.stdout) if r.returncode == 0 and (r.stdout or "").strip() else {}
+    except Exception:
+        return {}
+
+
+def cat_find(title, year, kind, tmdb=0):
+    """نفس المسلسل في الكتالوج الثابت: المعرّف المحسوب، وإلا TMDb id من البصمة. بدون أي قراءة Firestore."""
+    titles = cat_index()
+    if not titles:
+        return ""
+    tid = "ak" + cat_key(title, year, kind)[:10]
+    if tid in [str(t.get("id")) for t in titles]:
+        return tid
+    if tmdb:
+        for t in titles:
+            i = str(t.get("id") or "")
+            if not i.startswith("ak"):
+                continue
+            p = cat_plain(i, ((t.get("d") or {}).get("_c")))
+            if p and str(p.get("tmdb") or "") == str(tmdb) and str(p.get("type") or "") == "series":
+                return i
+    return ""
+
+
+def cat_series_pages():
+    """صفحات المسلسلات المنشورة من الكتالوج الثابت: [(id, page)] — بديل قراءة Firestore"""
+    out = []
+    for t in cat_index():
+        i = str(t.get("id") or "")
+        if not i.startswith("ak"):
+            continue
+        p = cat_plain(i, ((t.get("d") or {}).get("_c")))
+        if p and str(p.get("type") or "") == "series" and p.get("page"):
+            out.append((i, str(p.get("page"))))
+    return out
+
+
+def _as_dict(v):
+    """قيمة الإعداد قد ترجع نص JSON (إعداد قديم/نسخة lastgood) — نحوّلها قاموس دايماً"""
+    if isinstance(v, dict):
+        return v
+    if isinstance(v, str):
+        try:
+            d = json.loads(v)
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def sec_stats_put(sec, added):
+    """آخر نجاح لكل قسم + عدد الأعمال المسحوبة — قياس مطلوب في التقرير"""
+    try:
+        st = _as_dict(CUR_CFG.get("secStats"))
+        st[sec] = {"at": int(time.time() * 1000), "added": int(added)}
+        cfg_set(secStats=json.dumps(st, ensure_ascii=False))
+    except Exception as e:
+        log("  ! إحصاء القسم:", str(e)[:60])
+
+
 # ---------------------------------------------------------------- akwam
 def base_url(c):
     return ((c.get("url") or "https://akwam.ss").rstrip("/")) or "https://akwam.ss"
@@ -296,8 +523,17 @@ def norm(s):
     return re.sub(r"\s+", " ", s).strip()
 
 
+SEASON_SUFFIX = re.compile(r"\s*(?:[-\u2013\u2014:|]\s*)?(?:الموسم\s+(?:الاول|الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|\d+)|season\s*\d+)\s*$", re.I)
+
+
+def base_title(t):
+    """اسم العمل من غير لاحقة الموسم: عشان موسم 2 يتحسب نفس المسلسل مش مسلسل جديد."""
+    return SEASON_SUFFIX.sub("", (t or "")).strip()
+
+
 def cat_key(title, year, kind):
-    return hashlib.sha1(("%s|%s|%s" % (norm(title), year or "", kind)).encode()).hexdigest()[:20]
+    t = base_title(title) if kind == "series" else title
+    return hashlib.sha1(("%s|%s|%s" % (norm(t), year or "", kind)).encode()).hexdigest()[:20]
 
 
 def src_key(url):
@@ -417,18 +653,77 @@ def _rel_exists(tag):
         return True
 
 
-def dispatched_before(item_id):
-    """fetch.yml بيسجّل عنوان التشغيلة fetch <id> — لو موجود يبقى اتبعت قبل كده"""
-    if not (GH and REPO):
-        return False
-    u = "https://api.github.com/repos/%s/actions/workflows/fetch.yml/runs?per_page=60" % REPO
+def _accts():
+    """repo|token rows written by tools/accts.sh (main repo first, then every live replica with fetch.yml)"""
+    rows = []
     try:
-        r = urllib.request.Request(u, headers={"Authorization": "Bearer " + GH, "Accept": "application/vnd.github+json"})
-        with urllib.request.urlopen(r, timeout=30) as f:
-            d = json.loads(f.read().decode())
-        return any((x.get("display_title") or "") == "fetch " + item_id for x in d.get("workflow_runs", []))
+        for l in open("/tmp/accts.txt"):
+            if "|" in l:
+                r, t = l.strip().split("|", 1)
+                rows.append((r, t))
     except Exception:
-        return False
+        pass
+    if not rows and GH and REPO:
+        rows = [(REPO, GH)]
+    return rows
+
+
+_LOAD = {}
+
+
+def _runs(repo, tok, per=60):
+    u = "https://api.github.com/repos/%s/actions/workflows/fetch.yml/runs?per_page=%d" % (repo, per)
+    r = urllib.request.Request(u, headers={"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(r, timeout=30) as f:
+        return json.loads(f.read().decode()).get("workflow_runs", [])
+
+
+_MOVED = None
+
+
+def _moved_all():
+    """ids already published and recorded in the moved release of ANY account"""
+    global _MOVED
+    if _MOVED is None:
+        _MOVED = set()
+        for repo, tok in _accts():
+            try:
+                u = "https://github.com/%s/releases/download/moved/moved.txt" % repo
+                with urllib.request.urlopen(urllib.request.Request(u), timeout=30) as f:
+                    _MOVED |= set(f.read().decode().split())
+            except Exception:
+                pass
+    return _MOVED
+
+
+def dispatched_before(item_id):
+    """fetch.yml بيسجّل عنوان التشغيلة fetch <id> — لو موجود في أي حساب يبقى اتبعت قبل كده؛ ولو اتنشر (moved في أي حساب) برضه"""
+    if item_id in _moved_all():
+        return True
+    for repo, tok in _accts():
+        try:
+            runs = _runs(repo, tok)
+        except Exception:
+            continue
+        if repo not in _LOAD:
+            _LOAD[repo] = sum(1 for x in runs if x.get("status") != "completed")
+        if any((x.get("display_title") or "") == "fetch " + item_id for x in runs):
+            return True
+    return False
+
+
+def _pick():
+    """least-loaded account (in-flight fetch runs); the main repo wins ties"""
+    best = None
+    for repo, tok in _accts():
+        if repo not in _LOAD:
+            try:
+                _LOAD[repo] = sum(1 for x in _runs(repo, tok, 100) if x.get("status") != "completed")
+            except Exception:
+                continue
+        if best is None or _LOAD[repo] < _LOAD[best[0]]:
+            best = (repo, tok)
+    return best or (REPO, GH)
 
 
 def dispatch(item_id, url, referer="", doc_path=""):
@@ -443,13 +738,25 @@ def dispatch(item_id, url, referer="", doc_path=""):
     if referer:
         ins["referer"] = q(referer)      # سيرفرات الملفات بترفض من غير Referer
     body = json.dumps({"ref": "main", "inputs": ins}).encode()
-    u = "https://api.github.com/repos/%s/actions/workflows/fetch.yml/dispatches" % REPO
+    trepo, ttok = _pick()
+    # سقف التشغيلات المتزامنة: الـfetch الطويل كان بياخد كل الـslots فالشرائح عمرها ما بتلاقي مكان،
+    # والترميز وقف 78 دقيقة (آخر encode-seg 04:29). فوق السقف العمل بيستنى الدورة الجاية بدل ما يزاحم.
+    cap = int(os.environ.get("FETCH_CAP", "2"))   # خُفّض لـ2 لحد ما الترميز يرجع يشتغل
+    inflight = sum(v for v in _LOAD.values())
+    if inflight >= cap:
+        log("    = fetch cap: %d in flight (cap %d) - %s waits for the next cycle" % (inflight, cap, item_id))
+        return False
+    u = "https://api.github.com/repos/%s/actions/workflows/fetch.yml/dispatches" % trepo
     r = urllib.request.Request(u, data=body, method="POST",
-                               headers={"Authorization": "Bearer " + GH, "Accept": "application/vnd.github+json",
+                               headers={"Authorization": "Bearer " + ttok, "Accept": "application/vnd.github+json",
                                         "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(r, timeout=30) as f:
-            return f.status in (200, 204)
+            ok = f.status in (200, 204)
+            if ok:
+                _LOAD[trepo] = _LOAD.get(trepo, 0) + 1
+                log("    dispatched on", trepo, "(load now %d)" % _LOAD[trepo])
+            return ok
     except Exception as e:
         log("    ! dispatch failed", e)
         return False
@@ -562,7 +869,7 @@ def tmdb_full(tid, kind):
     codes = (det.get("origin_country") or []) if tvk else [c.get("iso_3166_1") for c in (det.get("production_countries") or [])]
     country = "، ".join([CTRY_AR.get(c, c) for c in codes if c][:2])
     yr = (det.get("first_air_date") if tvk else det.get("release_date")) or ""
-    return {"name": name, "year": yr[:4], "poster": ("https://image.tmdb.org/t/p/w500" + poster) if poster else "",
+    return {"name": name, "year": yr[:4], "releaseDate": (yr or "")[:10], "rd": (yr or "")[:10], "poster": ("https://image.tmdb.org/t/p/w500" + poster) if poster else "",
             "story": story, "rating": round((det.get("vote_average") or 0), 1),
             "genre": "، ".join([g.get("name", "") for g in (det.get("genres") or []) if g.get("name")]),
             "country": country, "language": LANGS_AR.get(lc, lc), "cast": cast, "tmdb": det.get("id"),
@@ -572,6 +879,35 @@ def tmdb_full(tid, kind):
 
 def _norm_t(t):
     return re.sub(r"[^\w]+", "", (t or "").lower())
+
+
+def src_poster(url):
+    """بوستر العمل من صفحة المصدر نفسها (og:image) — بديل لما العمل مش موجود على TMDb."""
+    try:
+        h = get(url)
+        if not h:
+            return ""
+        m = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', h, re.I)
+        if m:
+            return m.group(1).strip()
+        m = re.search(r'<img[^>]+class="[^"]*poster[^"]*"[^>]+src="([^"]+)"', h, re.I)
+        return m.group(1).strip() if m else ""
+    except Exception:
+        return ""
+
+
+def src_meta(info, sec=""):
+    """بيانات العمل من صفحة المصدر (اسم + سنة + بوستر) لما TMDb مالوش نتيجة."""
+    name = (info.get("title") or "").strip()
+    if not name:
+        return {}
+    kind = info.get("kind") or "series"
+    year = str(info.get("year") or "")[:4]
+    return {"name": name, "year": year, "releaseDate": year, "rd": year,
+            "poster": src_poster(info.get("url") or ""), "story": "", "rating": "",
+            "genre": "", "country": "", "language": "العربية", "cast": "", "castIds": [],
+            "tmdb": 0, "seasons": 0, "srcMeta": True,
+            "section": {"am": "ar_movie", "fm": "fo_movie", "as": "ar_series", "fs": "fo_series"}.get(sec, "")}
 
 
 def tmdb_meta(title, year, kind, tid=None):
@@ -723,6 +1059,19 @@ def make_title(item_id, info, meta, sec):
     if DRY:
         log("    [dry] title", body["id"], body["name"])
         return True
+    # بذرة الكتالوج من TMDb/المصدر وقت الحجز: الاسم والبوستر والسنة بيتكتبوا هنا،
+    # فالنشر بعد كده مش محتاج أي قراءة Firestore عشان يعرف الاسم (أمر عادل 4:25).
+    try:
+        _sp = "tools/cat_seed_auto.json"
+        _cur = json.load(open(_sp)) if os.path.exists(_sp) else []
+        _ent = {k: body.get(k) for k in ("id", "name", "year", "type", "section", "tmdb", "poster", "story")}
+        _ent["page"] = info.get("url") or ""
+        _ent["src"] = sec
+        _cur = [x for x in _cur if x.get("id") != body["id"]] + [_ent]
+        json.dump(_cur, open(_sp, "w"), ensure_ascii=False, indent=0)
+        log("    seed:", body["id"], body["name"])
+    except Exception as _e:
+        log("    ! seed:", str(_e)[:60])
     ensure_actors(meta)
     try:
         r = subprocess.run(["node", "tools/akwam_title.mjs"], input=json.dumps(body), text=True,
@@ -908,9 +1257,18 @@ def take_series(info, sec):
         if meta and meta.get("tmdb") and meta.get("poster") and meta.get("name"):
             break
         time.sleep(6)
-    item_id, how = find_series_doc(info, meta)
+    item_id, how = ("", "")
+    if not RO[0]:
+        item_id, how = find_series_doc(info, meta)
+    if not item_id:
+        item_id = cat_find(info["title"], info["year"], info["kind"], int((meta or {}).get("tmdb") or 0))
+        how = "static" if item_id else ""
     if not item_id and not (meta and meta.get("tmdb") and meta.get("poster") and meta.get("name")):
-        log("   ! TMDb ناقص لـ", info["title"], "- المسلسل مش هيتنشر لحد ما بياناته تكمل (بوستر+اسم+سنة+نوع)، هنحاول في التشغيلة الجاية")
+        meta = src_meta(info, sec) or meta
+        if meta and meta.get("name"):
+            log("   = TMDb مفيش نتيجة — بيانات من صفحة المصدر (noTmdb):", info["title"], "| بوستر:", bool(meta.get("poster")))
+        else:
+            log("   ! المصدر كمان مارجّعش اسم لـ", info["title"], "- هيتراجع في التشغيلة الجاية")
         applog("wait-tmdb-ak" + cat_key(info["title"], info["year"], info["kind"])[:10], "مسلسل مستني بيانات TMDb كاملة قبل النشر - %s" % info["title"])
         return "none"
     k = cat_key(info["title"], info["year"], info["kind"])
@@ -921,7 +1279,11 @@ def take_series(info, sec):
         make_title(item_id, info, meta, sec)
     # الترتيب إجباري: موسم أحدث ما ينزلش قبل ما اللي قبله يكتمل (كل حلقاته منشورة)، والحلقات جوه الموسم بالترتيب بدون فجوات
     cur_season = eps[0]["season"]
-    have_map = ep_have(item_id) if how else {}
+    have_map = {}
+    if item_id:
+        have_map = ep_have(item_id) if (how and how != "static") else {}
+        if not have_map:
+            have_map = cat_have(item_id)
     if cur_season > 1:
         tmid = int((meta or {}).get("tmdb") or 0)
         for ps in range(1, cur_season):
@@ -952,6 +1314,9 @@ def take_series(info, sec):
         doc = "titles/%s/episodes/%s" % (item_id, sk)
         es, eident = src_key(e["url"])
         epath = srckey_path(es, "ep" + (eident or hashlib.sha1(e["url"].encode()).hexdigest()[:8]))
+        if have_map.get((e["season"], e["number"])):
+            have += 1
+            continue    # الحلقة ظاهرة في الكتالوج اللي التطبيق بيعرضه: مفيش إعادة تنزيل
         edoc = fs_get_fields(doc)
         if any(str(k).startswith("play") for k in edoc):
             have += 1
@@ -986,7 +1351,7 @@ def take_series(info, sec):
         n_new += 1
         time.sleep(1)
     fs_set("catalog/" + k, {"title": info["title"], "year": info["year"], "kind": info["kind"],
-                            "src": sec, "page": info["url"], "eps": len(eps), "tmdb": int(meta.get("tmdb") or 0) if meta else 0, "noTmdb": not meta,
+                            "src": sec, "page": info["url"], "eps": len(eps), "tmdb": int(meta.get("tmdb") or 0) if meta else 0, "noTmdb": (not meta) or bool(meta.get("srcMeta")),
                             "at": int(time.time() * 1000), "state": "queued"}, merge=False)
     log("   + مسلسل:", info["title"], "— على المصدر", len(eps), "حلقة، موجودة عندنا", have, "، ناقصة وهتتنزل", n_new)
     return "new" if n_new else "dup"
@@ -995,9 +1360,6 @@ def take_series(info, sec):
 def take(info, sec):
     """عمل واحد: كتالوج → أعلى جودة → تأكيد الملف → إرسال للمهام"""
     if info.get("kind") == "series":
-        if RO[0]:
-            log("   = مسلسل:", info.get("title"), "— مؤجل لحد ما القراءة ترجع (الترتيب والاكتمال محتاجين قراءة)")
-            return "none"
         return take_series(info, sec)
     # 1) مفتاح المصدر الأول: نفس العمل من نفس المصدر = نفس المستند، مهما اتغيّر اسمه
     src, ident = src_key(info.get("url", ""))
@@ -1009,6 +1371,9 @@ def take(info, sec):
             return "dup"
     # 2) مفتاح الاسم/السنة كخط دفاع تاني
     k = cat_key(info["title"], info["year"], info["kind"])
+    if k[:10] in cat_seen_keys():
+        log("   = مكرر (كتالوج /cat):", info["title"], info["year"])
+        return "dup"
     if RO[0]:
         # قراءة واقفة: المنع من التكرار بالإنشاء الذرّي (409 = اتاخد قبل كده)
         if fs_create("catalog", k, {"title": info["title"], "year": info["year"], "kind": info["kind"], "src": sec, "state": "claiming", "at": int(time.time() * 1000)}) is False:
@@ -1050,10 +1415,13 @@ def take(info, sec):
         return "dup"
     meta = tmdb_meta(info["title"], info["year"], info["kind"], tid=(NAME_TID if PRIO and NAME_TID else None))
     if RO[0] and not (meta and meta.get("tmdb") and meta.get("poster") and meta.get("name") and (meta.get("year") or info.get("year"))):
-        log("   ! بوابة TMDb: بيانات ناقصة لـ", info["title"], "— مش هيتاخد دلوقتي (هيتجرّب في دورة تانية)")
-        fs_del("catalog/" + k)
-        fs_unclaim(k)
-        return "none"
+        meta = src_meta(info, sec) or meta
+        if not (meta and meta.get("name") and (meta.get("year") or info.get("year"))):
+            log("   ! المصدر مارجّعش بيانات كافية لـ", info["title"], "— مش هيتاخد دلوقتي (هيتجرّب في دورة تانية)")
+            fs_del("catalog/" + k)
+            fs_unclaim(k)
+            return "none"
+        log("   = بيانات من صفحة المصدر (noTmdb):", info["title"], "| بوستر:", bool(meta.get("poster")))
     if not meta:
         log("   ! TMDb ما رجّعش بيانات لـ", info["title"], "- هيتنشر بالاسم بس")
         applog("nodata-" + item_id, "نُشر بدون بيانات TMDb - %s" % info["title"])
@@ -1066,7 +1434,7 @@ def take(info, sec):
     if RO[0]:
         pregate(item_id)
     fs_set("catalog/" + k, {"title": info["title"], "year": info["year"], "kind": info["kind"],
-                            "src": sec, "link": link, "page": best["page"], "size": size, "noTmdb": not meta,
+                            "src": sec, "link": link, "page": best["page"], "size": size, "noTmdb": (not meta) or bool(meta.get("srcMeta")),
                             "at": int(time.time() * 1000), "state": "queued"})
     if spath and ident:
         fs_set(spath, {"src": src, "ident": ident, "titleId": item_id,
@@ -1207,8 +1575,13 @@ def preflight(c):
     return True
 
 
+CUR_CFG = {}
+
+
 def main():
+    global CUR_CFG
     c = cfg()
+    CUR_CFG = c if isinstance(c, dict) else {}
     if not c:
         log("config/akwam مش موجود")
         return 0
@@ -1290,6 +1663,8 @@ def main():
         only = os.environ.get("ONLY_URL", "").strip()
         urls = [only] if only else [str(f.get("page")) for _, f in (fs_query("catalog") or [])
                                     if str(f.get("kind")) == "series" and f.get("page")]
+        if not urls and not only:
+            urls = [p for _, p in cat_series_pages()]   # قراءة Firestore واقفة: الكتالوج الثابت
         if not only and not _series_on():
             log("المسلسلات مقفولة (series_enabled=false) — مفيش كشف حلقات")
             return 0
@@ -1306,12 +1681,22 @@ def main():
     if MODE == "card":
         # الخطوة الأولى بالاسم: كروت TMDb للتأكيد في التطبيق. مفيش تحميل هنا.
         if not req:
-            log("مفيش طلب بالاسم")
+            # سباق مع كتابة التطبيق: لازم ينتهي بحالة ظاهرة قابلة لإعادة المحاولة، مش رجوع صامت
+            cfg_set(nameState="failed", lastNote="الطلب ما وصلش للخادم — ابعته تاني")
+            log("مفيش طلب بالاسم — كتبت حالة فشل عشان التطبيق ما يفضلش مستني")
             return 0
         cards = tmdb_candidates(req)
         log("كروت TMDb للتأكيد:", len(cards))
         cfg_set(nameCards=json.dumps(cards, ensure_ascii=False), nameState=("pick" if cards else "nocard"),
                 lastNote=("اختار العمل الصح من الكروت" if cards else "مالقيتش على TMDb: %s" % req))
+        return 0
+
+    if MODE == "cardfail":
+        # الطلب بالاسم لازم ينتهي دايماً بحالة ظاهرة: لو التشغيلة فشلت أو عدّت المدة، بنكتب الحالة والسبب
+        # بدل ما التطبيق يفضل مستني "search" للأبد.
+        why = os.environ.get("CARD_FAIL", "").strip() or "التشغيلة ما كملتش"
+        cfg_set(nameState="failed", lastNote="الخادم ما جابش الكروت: " + why[:160])
+        log("كتبت حالة فشل للطلب بالاسم:", why[:160])
         return 0
 
     def _confirmed():
@@ -1383,14 +1768,24 @@ def main():
     def run_old(cap):
         log("حارس القديم (حد %d أعمال جديدة)" % cap)
         total_new = 0
-        pages = c.get("oldPages") or {}
+        sec_add = {}
+        pages = _as_dict(state_get().get("oldPages")) or _as_dict(c.get("oldPages"))
         # all sections in parallel (same rule as the new guard): fetch each section's page once, then take one new work per section per round
         lists, last_of, ptr = {}, {}, {}
         for sec in SEC:
             if not (c.get("s_" + sec) is True or c.get("s_" + sec) == "true"):
                 continue
             p = int(pages.get(sec) or 1) if isinstance(pages, dict) else 1
-            ids, last = listing(base, sec, p)
+            ids, last = [], 1
+            for _try in (1, 2):      # إعادة محاولة في نفس الدورة بدل ما القسم يفشل للدورة الجاية
+                try:
+                    ids, last = listing(base, sec, p)
+                except Exception as e:
+                    ids, last = [], 1
+                    log("  ! قائمة", SEC_AR[sec], "فشلت (محاولة %d):" % _try, str(e)[:80])
+                if ids:
+                    break
+                time.sleep(2)
             lists[sec] = ids; last_of[sec] = (p, last); ptr[sec] = 0
             log(" ", SEC_AR[sec], "صفحة", p, "من", last, "—", len(ids), "عمل")
         while total_new < cap and any(ptr[x] < len(lists[x]) for x in lists):
@@ -1405,17 +1800,24 @@ def main():
                             continue
                         if take(info, sec) == "new":
                             total_new += 1
+                            sec_add[sec] = sec_add.get(sec, 0) + 1
                             break
                     except Exception as e:
                         log("   ! خطأ في العمل، بنكمل اللي بعده:", str(e)[:80])
                     time.sleep(0.5)
         for sec in lists:
             p, last = last_of[sec]
+            if not isinstance(pages, dict):
+                pages = {}
             if ptr[sec] >= len(lists[sec]):
                 pages[sec] = (p % max(last, 1)) + 1
-        cfg_set(oldPages=json.dumps(pages), oldDone=int(c.get("oldDone") or 0) + total_new,
+        state_put(oldPages=pages, oldAt=int(time.time() * 1000), oldAdded=total_new)
+        cfg_set(oldDone=int(c.get("oldDone") or 0) + total_new,
                 oldTotal=int(c.get("oldTotal") or 0), lastAt=int(time.time() * 1000),
                 lastAdded=total_new)
+        for _s in lists:
+            if lists[_s]:
+                sec_stats_put(_s, sec_add.get(_s, 0))
         log("خلص القديم، جديد:", total_new)
         return 0
 
@@ -1443,11 +1845,12 @@ def main():
     CAP = MAX_ITEMS    # أقصى 6 أعمال جديدة في الدورة (المستخدم ضاعف الحد من 3 لـ6 الساعة 4:14)
     if akwam_src and _series_on() and not os.environ.get("ONLY_URL"):
         # أولوية للمسلسلات الناقصة (موسم/حلقات لسه ما نزلتش بالترتيب) قبل أي فيلم جديد
-        for _, f in (fs_query("catalog") or []):
+        _rows = [f for _, f in (fs_query("catalog") or []) if str(f.get("kind")) == "series" and f.get("page")]
+        if not _rows:
+            _rows = [{"page": p} for _, p in cat_series_pages()]   # قراءة Firestore واقفة: الكتالوج الثابت
+        for f in _rows:
             if total_new >= CAP:
                 break
-            if str(f.get("kind")) != "series" or not f.get("page"):
-                continue
             try:
                 info = item_info(str(f.get("page")))
                 if info and take(info, "as") == "new":
@@ -1470,6 +1873,8 @@ def main():
         log("خلص (مصدر متعلم)، شاف %d وضاف %d" % (seen, total_new))
         return 0
     # all sections in parallel: round-robin, one new work per section per pass, until CAP (user rule 17:20: no section waits behind another)
+    sec_add = {}
+    skip_urls = set()   # works already judged "not new" in this run: later passes skip them (each pass used to re-scan ~100 duplicates, ~6 min per pass, so the run hit its time limit)
     for QUOTA in [1] * max(CAP, 1):
         if total_new >= CAP:
             break
@@ -1478,7 +1883,16 @@ def main():
                 continue
             sec_start = total_new
             for page in range(1, MAX_PAGES + 1):
-                ids, last = listing(base, sec, page)
+                ids, last = [], 1
+                for _try in (1, 2):
+                    try:
+                        ids, last = listing(base, sec, page)
+                    except Exception as e:
+                        ids, last = [], 1
+                        log("  ! قائمة", SEC_AR[sec], "فشلت (محاولة %d):" % _try, str(e)[:80])
+                    if ids:
+                        break
+                    time.sleep(2)
                 if os.environ.get("ONLY_URL"):   # تجربة: الحارس التلقائي يعالج عمل واحد بعينه بس
                     ids = [os.environ["ONLY_URL"]] if (sec == list(SEC)[0] and page == 1) else []
                 log(" ", SEC_AR[sec], "صفحة", page, "—", len(ids), "عمل")
@@ -1488,20 +1902,30 @@ def main():
                         log("   = متأجل لحد الدورة الجاية: %d عمل (الحد %d أعمال جديدة في الدورة)" % (left, CAP))
                         applog("defer-%d" % int(time.time() // 600), "متأجل لحد الدورة الجاية: %d عمل (الحد %d في الدورة)" % (left, CAP))
                         break
+                    if u in skip_urls:
+                        continue
                     seen += 1
                     try:
                         info = item_info(u)
                         if not info:
+                            skip_urls.add(u)
                             continue
                         if take(info, sec) == "new":
                             total_new += 1
+                            sec_add[sec] = sec_add.get(sec, 0) + 1
+                        else:
+                            skip_urls.add(u)
                     except Exception as e:
                         log("   ! خطأ في العمل، بنكمل اللي بعده:", str(e)[:80])
+                        skip_urls.add(u)
                     time.sleep(0.5)
                 if total_new >= CAP or total_new - sec_start >= QUOTA or page >= last:
                     break
     cfg_set(lastAt=int(time.time() * 1000), lastSeen=seen, lastAdded=total_new,
             lastNote="" if total_new else "مفيش جديد", health=int(time.time() * 1000))
+    for _s in SEC:
+        if (c.get("s_" + _s) is True or c.get("s_" + _s) == "true"):
+            sec_stats_put(_s, sec_add.get(_s, 0))
     log("خلص، شاف %d وضاف %d" % (seen, total_new))
     if MODE == "auto" and old_on and total_new < CAP:
         return run_old(CAP - total_new)    # القديم بيكمل في نفس الدورة بالباقي من الحد (نفس take والـclaims: مفيش تكرار)

@@ -2,7 +2,7 @@ name: redo-drain
 run-name: redo-drain
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "*/10 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,36 +15,77 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:
-      WR: ${{ github.token }}
+      WR: ${{ secrets.GH_PAT || github.token }}
       RD: ${{ secrets.GH_RD1 || secrets.GH_PAT || github.token }}
       REPO: ${{ github.repository }}
-      T0: "2026-12-04T18:45:00Z"
+      RD2: ${{ secrets.GH_RD2 }}
+      XTRA: ${{ secrets.GH_EXTRA }}
+      # T0 كان قطع دائم: أي عنصر اتجرّب بعد 2026-12-04 كان بيتخطى للأبد، فالطابور ماكانش بيرجع يحاول.
+      # بقى نافذة إعادة محاولة: نتخطى العنصر لو لسه شغال أو اتجرّب قبل أقل من RETRY_MIN دقيقة.
+      RETRY_MIN: "45"
       CAP: "20"
     steps:
       - uses: actions/checkout@v4
-      - name: re-fetch orphaned works from tools/redo_queue.tsv in order, keeping at most CAP fetches in flight (no Firestore needed)
+      - name: re-fetch orphaned works from tools/redo_queue.tsv in order, routing each to the least-loaded account (jobs, adel, mostafa, every GH_EXTRA account), CAP in flight per account (no Firestore needed)
         run: |
           set -u
-          [ -s tools/redo_queue.tsv ] || { echo "queue empty"; exit 0; }
-          GH_TOKEN="$RD" gh api "repos/$REPO/actions/workflows/fetch.yml/runs?per_page=100" -q '.workflow_runs[]|[.display_title[6:],.status,.created_at]|@tsv' > /tmp/runs.tsv || exit 0
-          inflight=$(awk -F'\t' '$2!="completed"' /tmp/runs.tsv | wc -l)
-          room=$((CAP - inflight)); echo "in flight: $inflight, room: $room"
-          [ "$room" -gt 0 ] || exit 0
-          GH_TOKEN="$RD" gh release download moved -R "$REPO" -p moved.txt -O /tmp/moved.txt --clobber >/dev/null 2>&1 || : > /tmp/moved.txt
-          GH_TOKEN="$RD" gh release list -R "$REPO" -L 300 --json tagName -q '.[].tagName' > /tmp/tags.txt || exit 0
+          for t in "$RD" "$RD2"; do [ -n "$t" ] && echo "::add-mask::$t"; done
+          printf '%s\n' "$XTRA" | while read -r t; do [ -n "$t" ] && echo "::add-mask::$t"; done
+          # طابور المستودع: redo_queue.tsv + نسخة الطابور المحدَّثة من pqueue (state/queue.tsv).
+          # الاتنين ملفات في المستودع، فالطابور بيشتغل وFirestore واقفة.
+          cat tools/redo_queue.tsv state/queue.tsv 2>/dev/null | awk -F'\t' 'NF>=2 && !seen[$1]++' > /tmp/queue.tsv || true
+          # اللينكات الميتة اللي فشلت مرتين: بتتشال من الطابور لحد ما حد يراجعها (tools/parked.tsv)
+          # الحجز مش أبدي: بعد PARK_TTL_H ساعات البند يرجع للطابور (مصدر تاني بيبقى متاح بعدها).
+          # حجز للأبد = وقفة مستنية حاجة تتحرك لوحدها، وده ممنوع.
+          awk -F'\t' -v cut="$(date -u -d "-${PARK_TTL_H:-6} hours" +%Y-%m-%dT%H:%M:%SZ)" '$2>=cut{print $1}' tools/parked.tsv 2>/dev/null | grep . > /tmp/parked.txt || true
+          if [ -s /tmp/parked.txt ]; then echo "parked ids skipped: $(wc -l < /tmp/parked.txt)"; fi
+          [ -s /tmp/queue.tsv ] || { echo "queue empty"; exit 0; }
+          echo "queue: $(wc -l < /tmp/queue.tsv) item(s) (redo_queue.tsv + state/queue.tsv)"
+          # account table: repo|token (a replica only counts when its fetch.yml exists)
+          : > /tmp/accts.txt
+          echo "$REPO|$WR" >> /tmp/accts.txt
+          add() { t="$1"; [ -n "$t" ] || return 0; o=$(GH_TOKEN="$t" gh api user -q .login 2>/dev/null) || return 0; GH_TOKEN="$t" gh api "repos/$o/filmko-pipeline/contents/.github/workflows/fetch.yml" -q .sha >/dev/null 2>&1 || return 0; echo "$o/filmko-pipeline|$t" >> /tmp/accts.txt; }
+          add "$RD"; add "$RD2"
+          while read -r t; do add "$t"; done <<< "$XTRA"
+          : > /tmp/runs.tsv; : > /tmp/tags.txt; : > /tmp/load.txt; : > /tmp/tagage.tsv
+          CUT="$(date -u -d "-${RETRY_MIN:-45} minutes" +%Y-%m-%dT%H:%M:%SZ)"; echo "retry window: last attempt before $CUT is retried"
+          while IFS='|' read -r r t; do
+            GH_TOKEN="$t" gh api "repos/$r/actions/workflows/fetch.yml/runs?per_page=100" -q '.workflow_runs[]|[.display_title[6:],.status,.created_at]|@tsv' > /tmp/r1.tsv 2>/dev/null || continue
+            cat /tmp/r1.tsv >> /tmp/runs.tsv
+            n=$(awk -F'\t' '$2!="completed"' /tmp/r1.tsv | wc -l); echo "$n $r" >> /tmp/load.txt
+            GH_TOKEN="$t" gh release list -R "$r" -L 300 --json tagName,createdAt -q '.[]|[.tagName,.createdAt]|@tsv' >> /tmp/tagage.tsv 2>/dev/null || true
+            cut -f1 /tmp/tagage.tsv 2>/dev/null >> /tmp/tags.txt || true
+          done < /tmp/accts.txt
+          cat /tmp/load.txt
+          # moved registry of EVERY account (a publish on a replica is recorded in that replica's own moved release)
+          : > /tmp/moved.txt
+          while IFS='|' read -r r t; do
+            GH_TOKEN="$t" gh release download moved -R "$r" -p moved.txt -O /tmp/m1.txt --clobber >/dev/null 2>&1 && cat /tmp/m1.txt >> /tmp/moved.txt
+          done < /tmp/accts.txt
+          echo "moved ids across accounts: $(sort -u /tmp/moved.txt | grep -c .)"
           n=0; left=0
           while IFS=$'\t' read -r id url doc ref; do
             [ -n "$id" ] || continue
             grep -qxF "$id" /tmp/moved.txt && continue
+            grep -qxF "$id" /tmp/parked.txt 2>/dev/null && continue
             grep -qxF "v-$id" /tmp/tags.txt && continue
-            grep -qxF "det-$id" /tmp/tags.txt && continue
-            awk -F'\t' -v i="$id" -v t="$T0" '$1==i && $3>t{f=1} END{exit !f}' /tmp/runs.tsv && continue
+            # det- قديم = محاولة انتهت من غير ما حد يمسح الحاوية. لو فضل بيبلوك الأبد الطابور بيقف.
+            # بنتخطاه بس لو لسه جديد (نافذة RETRY_MIN) أو فيه run شغال عليه (الشرط اللي تحت بيمسك ده).
+            if grep -qxF "det-$id" /tmp/tags.txt; then
+              da="$(awk -F'\t' -v t="det-$id" '$1==t{print $2}' /tmp/tagage.tsv | head -1)"
+              # نفس نافذة إعادة المحاولة: حاوية det- أقدم من كده معناها محاولة انتهت من غير تنظيف
+              if [ -n "$da" ] && [ "$(date -u -d "$da" +%s 2>/dev/null || echo 0)" -gt "$(( $(date -u +%s) - (${RETRY_MIN:-45} * 60) ))" ]; then continue; fi
+              echo "stale det-$id (created ${da:-?}) - ignoring it and re-dispatching"
+            fi
+            awk -F'\t' -v i="$id" -v t="$CUT" '$1==i && ($2!="completed" || $3>t){f=1} END{exit !f}' /tmp/runs.tsv && continue
             left=$((left+1))
-            [ "$n" -lt "$room" ] || continue
+            best=$(sort -n /tmp/load.txt | head -1); bn=${best%% *}; br=${best#* }
+            [ "$bn" -lt "$CAP" ] || continue
+            tok=$(grep -F "$br|" /tmp/accts.txt | head -1 | cut -d'|' -f2-)
             args=(-f "id=$id" -f "url=$url" -f detach=1)
             [ -n "$doc" ] && args+=(-f "doc_path=$doc")
             [ -n "$ref" ] && args+=(-f "referer=$ref")
-            GH_TOKEN="$WR" gh workflow run fetch.yml -R "$REPO" "${args[@]}" && { echo "dispatched $id"; n=$((n+1)); } || echo "dispatch failed $id"
+            GH_TOKEN="$tok" gh workflow run fetch.yml -R "$br" "${args[@]}" && { echo "dispatched $id on $br (load $bn)"; n=$((n+1)); sed -i "s#^$bn $br\$#$((bn+1)) $br#" /tmp/load.txt; } || echo "dispatch failed $id on $br"
             sleep 2
-          done < tools/redo_queue.tsv
+          done < /tmp/queue.tsv
           echo "dispatched $n, still queued $left"

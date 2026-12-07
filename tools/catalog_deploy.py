@@ -12,6 +12,15 @@ for _ in range(30):
     if op.get("done"): break
     time.sleep(3); op=api("GET",op["name"])
 nv=op["response"]["name"]
+cfg=v.get("config") or {}
+# كل ملفات الفهرس تتجدد كل 60 ثانية: كانت index.json و/cat/e/ بترجع max-age=3600، والتطبيق بيجيبها من غير
+# cache-buster، فالعمل الجديد كان ممكن يتأخر ساعة قبل ما المستخدم يشوفه.
+_CAT_GLOBS=("/cat/app.json","/cat/index.json","/cat/e/**","/cat/k/**","/cat/m/**")
+hd=[h for h in (cfg.get("headers") or []) if h.get("glob") not in _CAT_GLOBS]
+for _g in _CAT_GLOBS:
+    hd.append({"glob":_g,"headers":{"Cache-Control":"public, max-age=60, must-revalidate"}})
+cfg["headers"]=hd
+api("PATCH",f"{nv}?updateMask=config",{"config":cfg})
 pf=api("POST",nv+":populateFiles",{"files":files}); url=pf.get("uploadUrl")
 for h in pf.get("uploadRequiredHashes") or []:
     rq=urllib.request.Request(f"{url}/{h}",data=blobs[h],method="POST",headers={"Authorization":"Bearer "+tok,"Content-Type":"application/octet-stream"}); urllib.request.urlopen(rq,timeout=120)

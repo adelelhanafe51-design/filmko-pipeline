@@ -40,6 +40,11 @@ jobs:
       DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
       MIN_COPIES: ${{ inputs.min_copies }}
       REPO: ${{ github.repository }}
+      GH_RD1: ${{ secrets.GH_RD1 }}
+      GH_RD2: ${{ secrets.GH_RD2 }}
+      GH_EXTRA: ${{ secrets.GH_EXTRA }}
+      # الفهرس الثابت واحد للمستخدمين كلهم: النشر من أي حساب تابع لازم يغذّي catadd بتاع المستودع الرئيسي
+      CATADD_REPO: ${{ vars.CATADD_REPO || 'aaaaaaaaaaaaaana-tech/filmko-jobs' }}
       NAME: ${{ inputs.name }}
       MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
       EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
@@ -51,6 +56,7 @@ jobs:
         telegram|telegram|${{ secrets.TG_BOT_TOKEN }},${{ secrets.TG_BOT_TOKEN_2 }},${{ secrets.TG_BOT_TOKEN_3 }}|${{ secrets.TG_CHAT_ID }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
       SEAL_KEY: ${{ secrets.SEAL_KEY }}
+      ENC_KEY_B64: ${{ secrets.ENC_KEY_B64 }}
       TMDB_KEY: ${{ secrets.TMDB_KEY }}
     steps:
       - uses: actions/checkout@v5
