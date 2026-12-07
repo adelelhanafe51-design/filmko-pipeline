@@ -120,9 +120,12 @@ RO = [False]          # قراءات Firestore واقفة (429): نشتغل كت
 LAST_FS_CODE = [0]    # كود آخر طلب فشل (404 = مش موجود فعلاً، غير كده = خطأ مؤقت)
 
 
+STATIC = [False]   # فايربيز واقعة: مفيش لازمة لأي نداء — كل نداء بياخد وقت في 429 ومش بيرجّع حاجة
+
+
 def fs(path, method="GET", body=None):
     LAST_FS_CODE[0] = 0
-    if not (PROJ and TOK):
+    if STATIC[0] or not (PROJ and TOK):
         return None
     url = "https://firestore.googleapis.com/v1/projects/%s/databases/(default)/documents/%s" % (PROJ, path)
     data = None
@@ -179,7 +182,7 @@ CLAIM_TTL_MS = 45 * 60 * 1000   # أقدم من كده = عملية اتقتلت
 
 def fs_claim(key):
     """قفل ذرّي: إنشاء مستند claims/<key> — لو موجود (409) يبقى حارس تاني أخد العمل في نفس اللحظة."""
-    if DRY or not (PROJ and TOK):
+    if DRY or STATIC[0] or not (PROJ and TOK):
         return True
     url = "https://firestore.googleapis.com/v1/projects/%s/databases/(default)/documents/claims?documentId=%s" % (PROJ, key)
     body = json.dumps({"fields": {"at": fsv(int(time.time() * 1000)), "by": fsv(MODE)}}).encode()
@@ -1971,6 +1974,7 @@ def preflight(c):
             seen = set()
         if len(seen) >= 100:
             st["mode"] = "static (db down: /cat + srckeys + seed)"
+            STATIC[0] = True   # مفيش أي نداء فايربيز باقي التشغيلة
             log("وضع static: القاعدة واقفة — بكمل. منع التكرار من الكتالوج الثابت (%d عنوان) + srckeys + البذرة" % len(seen))
             return True
         log("تحذير: القاعدة مش بتكتب والكتالوج الثابت مش مقروء — مش هكمّل من غير كتالوج.")
@@ -2346,12 +2350,18 @@ def main():
     # all sections in parallel: round-robin, one new work per section per pass, until CAP (user rule 17:20: no section waits behind another)
     sec_add = {}
     skip_urls = set()   # works already judged "not new" in this run: later passes skip them (each pass used to re-scan ~100 duplicates, ~6 min per pass, so the run hit its time limit)
+    # كل قسم له شريحة من زمن التشغيلة: قبل كده قسم واحد (مسلسلات عربي) كان بياكل الـ20 دقيقة كلها
+    _run_t0 = time.time()
+    _budget = float(os.environ.get("RUN_BUDGET_SEC") or 1080)
+    _on = [k for k in SEC if (c.get("s_" + k) is True or c.get("s_" + k) == "true")]
     for QUOTA in [1] * max(CAP, 1):
         if total_new >= CAP:
             break
         for sec in SEC:
             if not (c.get("s_" + sec) is True or c.get("s_" + sec) == "true"):
                 continue
+            _slice = max(120.0, (_budget - (time.time() - _run_t0)) / max(1, len(_on)))
+            _sec_t0 = time.time()
             sec_start = total_new
             for page in range(1, MAX_PAGES + 1):
                 ids, last = [], 1
@@ -2368,6 +2378,9 @@ def main():
                     ids = [os.environ["ONLY_URL"]] if (sec == list(SEC)[0] and page == 1) else []
                 log(" ", SEC_AR[sec], "صفحة", page, "—", len(ids), "عمل")
                 for ui, u in enumerate(ids):
+                    if time.time() - _sec_t0 > _slice:
+                        log("   ~ شريحة", SEC_AR[sec], "خلصت (%.0f ثانية) — القسم اللي بعده" % (time.time() - _sec_t0))
+                        break
                     if total_new >= CAP or total_new - sec_start >= QUOTA:
                         left = len(ids) - ui
                         log("   = متأجل لحد الدورة الجاية: %d عمل (الحد %d أعمال جديدة في الدورة)" % (left, CAP))
