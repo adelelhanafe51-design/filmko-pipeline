@@ -965,18 +965,17 @@ BATCH_MAX_LIVE = int(float(os.environ.get("BATCH_MAX_LIVE", "3")))
 
 
 def _batch_live():
-    """عدد تشغيلات fetch batch الشغالة على الحساب — السقف 3 عشان المواضع تفضل متحركة."""
+    """عدد تشغيلات fetch batch الشغالة على الحساب ده (3 لكل حساب، مش 3 للفليت كله)."""
     n = 0
-    for repo, tok in _accts():
-        for st in ("in_progress", "queued"):
-            u = "https://api.github.com/repos/%s/actions/runs?status=%s&per_page=100" % (repo, st)
-            try:
-                r = urllib.request.Request(u, headers={"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"})
-                with urllib.request.urlopen(r, timeout=30) as f:
-                    d = json.loads(f.read().decode())
-                n += sum(1 for x in d.get("workflow_runs", []) if (x.get("name") or "").startswith("fetch batch"))
-            except Exception:
-                pass
+    for st in ("in_progress", "queued"):
+        u = "https://api.github.com/repos/%s/actions/runs?status=%s&per_page=100" % (REPO, st)
+        try:
+            r = urllib.request.Request(u, headers={"Authorization": "Bearer " + GH, "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(r, timeout=30) as f:
+                d = json.loads(f.read().decode())
+            n += sum(1 for x in d.get("workflow_runs", []) if (x.get("name") or "").startswith("fetch batch"))
+        except Exception:
+            pass
     return n
 
 
