@@ -99,6 +99,18 @@ def main():
 
     rate = v60  # items in the last hour = items/hour
     stalled = (v30 == 0) or (rate < RATE_FLOOR)
+    # الطابور العميق هو اللي بيمنع: لو المعدل تحت السقف، بنقص العنصر-واحد الـqueued ونسيب 2 لكل حساب
+    # عشان الدفعات والكتالوج يطلعوا قدامه. الدفعات ما تتلمسش، والعنصر بيرجع قابل للإرسال تاني.
+    queued_cancelled = []
+    if stalled:
+        for repo, tok in rows:
+            _, d = gh(tok, "GET", "repos/%s/actions/runs?status=queued&per_page=100" % repo)
+            singles = [x for x in (d.get("workflow_runs") or []) if SINGLE.match(x.get("name") or "")]
+            for x in singles[2:]:
+                code, _ = gh(tok, "POST", "repos/%s/actions/runs/%d/cancel" % (repo, x["id"]))
+                queued_cancelled.append({"repo": repo, "run": x["id"], "name": x.get("name"), "code": code})
+        if queued_cancelled:
+            print("queue trimmed: %d queued singles cancelled" % len(queued_cancelled))
     redispatch = False
     if stalled and rows:
         # إعادة الإرسال: akwam auto على الحساب الأقل زحمة (بيجمّع الدفعات بنفسه)
@@ -119,6 +131,7 @@ def main():
         "floor": RATE_FLOOR,
         "hung_min": HUNG_MIN,
         "cancelled": cancelled,
+        "queued_cancelled": queued_cancelled,
         "redispatch": redispatch,
         "accounts": per,
     }

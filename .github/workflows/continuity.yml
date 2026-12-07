@@ -50,3 +50,8 @@ jobs:
             sleep $((i * 3))
           done
           echo "continuity status not pushed (kept for next run)"
+      - name: chain (keep the guard alive even when the cron skips a tick)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+        run: gh workflow run continuity.yml -R "$GITHUB_REPOSITORY" || echo "chain failed"
