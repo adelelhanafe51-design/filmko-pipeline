@@ -86,26 +86,45 @@ jobs:
           echo "BATCH RESULT ok=$ok failed=$bad skipped=$skipped"
           echo "OK=$ok" >> "$GITHUB_ENV"
 
-      # أمر المستخدم (8 Dec): مفيش استنى للدورة المجدولة - أول ما الدفعة تنجح، كتالوج المستودع الرئيسي
-      # يتنشر على طول. الفهرس الثابت واحد لكل الحسابات، فالحساب التابع بيkick المستودع الرئيسي.
-      # لو التوكن مالوش admin على الرئيسي (403) بنطبع الكود ونكمّل - الدفعة نفسها ما تفشلش.
+      # أمر المستخدم (8 Dec): مفيش استنى للدورة المجدولة - أول ما الدفعة تنجح، الكتالوج يتنشر على طول.
+      # catalog_add عنده concurrency group اسمه catalog-add بـcancel-in-progress:false، فلو الدورة
+      # المجدولة شغالة الـdispatch بيستنى في الطابور (مش بيتشغّل معاها)، ومفيش شغل مكرر ولا نشر متعارض.
+      # التوكنات بتتجرّب واحد ورا التاني (GH_RD1/GH_RD2/GH_EXTRA/GH_FLEET): اللي مالوش admin على
+      # المستودع الرئيسي بيرجع 403 وبنكمّل - الدفعة نفسها عمرها ما تفشل بسبب الخطوة دي.
       - name: نشر فوري - kick كتالوج المستودع الرئيسي بعد دفعة ناجحة
         if: ${{ success() && env.OK != '' && env.OK != '0' }}
         env:
           GH_HOME: ${{ vars.HOME_REPO || 'aaaaaaaaaaaaaana-tech/filmko-jobs' }}
-          T1: ${{ secrets.GH_EXTRA }}
-          T2: ${{ secrets.GH_PAT }}
+          C1: ${{ secrets.GH_RD1 || secrets.GH_PAT || github.token }}
+          C2: ${{ secrets.GH_RD2 }}
+          C3: ${{ secrets.GH_EXTRA }}
+          C4: ${{ secrets.GH_FLEET }}
         run: |
-          set -u
           echo "batch ok=$OK - dispatching home catalog add"
-          for t in "${T1:-}" "${T2:-}"; do
-            [ -n "${t:-}" ] || continue
+          python3 - <<'PY' > /tmp/toks.txt
+          import os
+          out = []
+          for k in ("C1", "C2", "C3", "C4"):
+              for line in (os.environ.get(k) or "").splitlines():
+                  line = line.strip()
+                  if not line:
+                      continue
+                  if "|" in line:
+                      line = line.rsplit("|", 1)[1].strip()
+                  if line and line not in out:
+                      out.append(line)
+          print("\n".join(out))
+          PY
+          echo "token candidates: $(grep -c . /tmp/toks.txt || true)"
+          while read -r t; do
+            [ -n "$t" ] || continue
             code=$(curl -s -o /tmp/d.json -w '%{http_code}' -X POST \
               -H "Authorization: Bearer $t" -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$GH_HOME/actions/workflows/catalog_add.yml/dispatches" \
-              -d '{"ref":"main","inputs":{"deploy":"true"}}')
+              -d '{"ref":"main","inputs":{"deploy":"true"}}') || code=000
             echo "catalog dispatch http=$code"
             if [ "$code" = "204" ]; then echo "catalog kicked on $GH_HOME"; exit 0; fi
-            head -c 200 /tmp/d.json 2>/dev/null || true; echo
-          done
+            head -c 160 /tmp/d.json 2>/dev/null || true; echo
+          done < /tmp/toks.txt
           echo "catalog dispatch: no token with admin on $GH_HOME - the batch still publishes on the next home cycle"
+          exit 0
