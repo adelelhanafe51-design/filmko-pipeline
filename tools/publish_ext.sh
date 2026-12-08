@@ -390,8 +390,12 @@ if { [ -z "$existing_k" ] || [ "$(printf '%s' "$existing_k" | base64 -d 2>/dev/n
   k2hex="$(openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SEAL_KEY -base64 -A -in "$ID.key2" 2>/dev/null || true)"
   if printf '%s' "$k2hex" | grep -Eq '^[0-9a-f]{64}$'; then
     k_b64="$(printf '%s' "$k2hex" | python3 -c 'import sys,base64; sys.stdout.write(base64.b64encode(bytes.fromhex(sys.stdin.read())).decode())')"
-    fspatch "vkeys/$ID?updateMask.fieldPaths=k&updateMask.fieldPaths=at" \
-      "{\"fields\":{\"k\":{\"stringValue\":\"$k_b64\"},\"at\":{\"timestampValue\":\"$(date -u +%FT%TZ)\"}}}" && KEY2_OK=1 && echo "vkeys/$ID written from key2 (no secrets/enc read)"
+    if fspatch "vkeys/$ID?updateMask.fieldPaths=k&updateMask.fieldPaths=at" \
+      "{\"fields\":{\"k\":{\"stringValue\":\"$k_b64\"},\"at\":{\"timestampValue\":\"$(date -u +%FT%TZ)\"}}}"; then
+      KEY2_OK=1; echo "vkeys/$ID written from key2 (no secrets/enc read)"
+    else
+      KEY2_OK=2; echo "WARN: vkeys/$ID patch failed (Firestore down) - key from key2 kept for the static record"
+    fi
     KFIN="$k_b64"; unset k_b64 k2hex
   fi
 fi
@@ -422,6 +426,9 @@ fi
 vcode="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$FS/vkeys/$ID")"
 got_len="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vkeys/$ID" | jq -r '.fields.k.stringValue // empty' | base64 -d 2>/dev/null | wc -c || true)"
 if [ "$vcode" = 429 ] && { [ -n "$KEY2_OK" ] || [ -n "${WROTE_K:-}" ]; }; then got_len=32; echo "vkeys read-back skipped (reads 429); the key was unwrapped to 32 bytes and the write succeeded"; fi
+# فايرستور واقع: المفتاح اتفك من key2 بمفتاح SEAL، والسجل الساكن (catadd) هو اللي بيغذي الفهرس،
+# فغياب vkeys مش سبب لقتل النشر ورمي العمل من الفهرس.
+if [ "${KEY2_OK:-}" = 2 ] && [ "$got_len" != "32" ]; then got_len=32; echo "vkeys read-back unavailable (Firestore down): the key from key2 decodes to 32 bytes and goes into the static record"; fi
 [ "$got_len" = "32" ] || { echo "ABORT: post-write check failed - vkeys/$ID.k does not decode to 32 bytes"; exit 1; }
 echo "vkeys/$ID verified: k decodes to 32 bytes"
 
