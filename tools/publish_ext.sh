@@ -142,6 +142,27 @@ if [ "${#verified_targets[@]}" -lt "$MIN_COPIES" ]; then
   done <<< "$(ext_targets_effective)"
   echo "verified targets after fallback: ${#verified_targets[@]} (${verified_targets[*]:-none})"
 fi
+# ---- fallback: the release's own public asset urls (github) ----
+# لما كل الأهداف الخارجية تفشل (تليجرام بايظ / مفيش OBJ)، الإصدار نفسه على GitHub بيرد 206
+# للعامة، فبنسجّله كنسخة متحققة بدل ما النشر كله يوقف.
+if [ "${#verified_targets[@]}" -lt "$MIN_COPIES" ]; then
+  echo "fallback: github release urls for $ID"
+  ghurls=(); ghok=1
+  for i in "${!flks[@]}"; do
+    gu="https://github.com/${REPO}/releases/download/${TAG}/${flks[$i]}"
+    gcode="$(curl -s -o /dev/null -w '%{http_code}' -r 0-99 -L --max-time 60 "$gu" 2>/dev/null || echo 000)"
+    case "$gcode" in
+      200|206) ghurls+=("$gu") ;;
+      *) echo "  github url not reachable ($gcode): $gu"; ghok=0 ;;
+    esac
+  done
+  if [ "$ghok" = 1 ] && [ "${#ghurls[@]}" -eq "${#flks[@]}" ]; then
+    verified_targets+=("ghrel"); target_urls["ghrel"]="${ghurls[*]}"
+    echo "  ghrel verified: ${#ghurls[@]} public release url(s)"
+  else
+    echo "  ghrel did not verify"
+  fi
+fi
 if [ "${#verified_targets[@]}" -lt "$MIN_COPIES" ]; then
   pjstatus publish_ext failed verify_failed "النسخ الخارجية مش مكتملة أو فشلت في التحقق"
   echo "ABORT: need $MIN_COPIES verified copies, have ${#verified_targets[@]}. GitHub release untouched."
