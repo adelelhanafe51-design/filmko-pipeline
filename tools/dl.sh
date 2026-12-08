@@ -159,11 +159,11 @@ dl_get_video() {
       # ملف مقطوع مش ملف بايظ: بنسيب الجزء ونكمل عليه (aria2 -c) بدل ما نبدأ من الصفر كل مرة
       if [ "$i" = 1 ] || [ -f "$out" ]; then :; else rm -f "$out"; fi
       if [ "$i" = 1 ]; then
-        aria2c -x$x -s$x -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 --lowest-speed-limit=100K \
+        aria2c -x$x -s$x -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 --lowest-speed-limit=40K \
           --file-allocation=none --summary-interval=60 --check-certificate=true ${ref:+--referer="$ref"} \
           -d "$dir" -o "$(basename "$out")" "$u" >/dev/null 2>&1 || true
       else
-        aria2c -x$x -s$x -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 --lowest-speed-limit=100K \
+        aria2c -x$x -s$x -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 --lowest-speed-limit=40K \
           --file-allocation=none --summary-interval=60 --check-certificate=false ${ref:+--referer="$ref"} \
           -d "$dir" -o "$(basename "$out")" "$u" >/dev/null 2>&1 || true
       fi
