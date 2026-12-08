@@ -175,6 +175,12 @@ def main():
         is_ep = "doc_path=" in " ".join(cmd)
         if is_ep and active_ep >= EP_CAP: print(vid, f"deferred: {active_ep} episode publishes active (episode cap {EP_CAP})"); continue
         if not is_ep and active >= PUB_CAP: print(vid, f"deferred: {active} film publishes active (cap {PUB_CAP})"); continue
+        # final gate right before dispatch: the release can vanish between the listing and here (a publish
+        # that finished in the meantime deletes the GitHub copy). Re-check, and requeue instead of burning a runner.
+        _re = gh("release", "view", f"v-{vid}", "-R", REPO, "--json", "assets")
+        if _re.returncode != 0:
+            print(vid, "requeued: release v-%s gone at dispatch time (already published or cleaned)" % vid)
+            continue
         if DRY: print(vid, "DRY would dispatch:", " ".join(cmd[3:])); continue
         if is_ep: active_ep += 1
         else: active += 1
