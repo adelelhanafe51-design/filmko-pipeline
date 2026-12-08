@@ -10,9 +10,17 @@ CAT = "work/cat"
 os.makedirs(f"{CAT}/k", exist_ok=True)
 os.makedirs(f"{CAT}/m", exist_ok=True)
 
-def _norm(b):
+KFIX = {}
+try:
+    KFIX = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "k_mirror_fix.json"), encoding="utf-8"))
+except Exception:
+    KFIX = {}
+
+
+def _norm(b, iid=""):
     """مفاتيح vm لازم تكون <id>_<quality> لأن التطبيق بيدور على id + "_" (Cat.kt).
-    بنكتب الشكلين مع بعض فمفيش لينك بيضيع لو حد قرا القديم."""
+    بنكتب الشكلين مع بعض فمفيش لينك بيضيع لو حد قرا القديم.
+    ولو مفيش أي لينك http خالص بنضمّن اللينكات المتحققة من tools/k_mirror_fix.json."""
     try:
         d = json.loads(b)
     except Exception:
@@ -27,11 +35,18 @@ def _norm(b):
                 if a and q:
                     out[a + "_" + q] = vv
         d["vm"] = out
+        urls = []
+        for vv in out.values():
+            urls += vv if isinstance(vv, list) else ([vv] if isinstance(vv, str) else [])
+        if not any(str(u).startswith("http") for u in urls) and iid in KFIX:
+            for kk, vv in KFIX[iid].items():
+                d["vm"][kk] = vv
         try:
             return json.dumps(d, ensure_ascii=False).encode()
         except Exception:
             return b
     return b
+
 
 def get(u):
     try:
@@ -82,7 +97,7 @@ for tid in ids:
                     break
     if b:
         k_ok += 1
-        b = _norm(b)
+        b = _norm(b, tid)
         open(kp, "wb").write(b)
         open(f"{CAT}/m/{tid}.json", "wb").write(b)
         m_ok += 1
@@ -139,7 +154,7 @@ for wid in sorted(ep_ids):
         if not (b and b.lstrip()[:1] == b"{"):
             ep_skip += 1  # حلقة لسه ما اتنشرتش: مفيش k، فمفيش m
             continue
-    b = _norm(b)
+    b = _norm(b, wid)
     open(kp, "wb").write(b)
     open(f"{CAT}/m/{wid}.json", "wb").write(b)
     ep_ok += 1
