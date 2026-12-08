@@ -454,14 +454,14 @@ if [ "${DRY_RUN:-1}" != 1 ] && [ -n "${KFIN:-}" ] && { [ "$FS_DOWN" = 1 ] || [ -
   jq -n --arg id "$ID" --arg doc "$TARGET_DOC" --arg title "$PARENT_TITLE" --argjson fields "$fields" --slurpfile vm mirrors_merged.json --arg k "$KFIN" --argjson ts "$(date +%s)" --arg nm "$tseed_name" --arg yr "$tseed_year" --arg sec "$tseed_sec" --arg kind "$catadd_kind" \
     '{id:$id,doc:$doc,title:$title,fields:$fields,vm:$vm[0],k:$k,ts:$ts}
      + (if $nm != "" then {tseed:{id:$title,type:$kind,section:(if $sec != "" then $sec elif $kind == "series" then "ar_series" else "ar_movie" end),name:$nm,poster:"",year:$yr}} else {} end)' > "catadd-$ID.json" \
-  && { gh release view catadd -R "$CATADD_REPO" >/dev/null 2>&1 || gh release create catadd -R "$CATADD_REPO" -t catadd -n "static catalog feed" --prerelease >/dev/null 2>&1 || true; } \
-  && for i in 1 2 3; do gh release upload catadd "catadd-$ID.json" -R "$CATADD_REPO" --clobber >/dev/null 2>&1 && { catadd_ok=1; echo "catadd-$ID.json uploaded (static catalog feed -> $CATADD_REPO)"; break; }; sleep 5; done \
+  && { CT="${CATADD_TOKEN:-$GH_TOKEN}"; GH_TOKEN="$CT" gh release view catadd -R "$CATADD_REPO" >/dev/null 2>&1 || GH_TOKEN="$CT" gh release create catadd -R "$CATADD_REPO" -t catadd -n "static catalog feed" --prerelease >/dev/null 2>&1 || true; } \
+  && for i in 1 2 3; do CT="${CATADD_TOKEN:-$GH_TOKEN}"; GH_TOKEN="$CT" gh release upload catadd "catadd-$ID.json" -R "$CATADD_REPO" --clobber >/dev/null 2>&1 && { catadd_ok=1; echo "catadd-$ID.json uploaded (static catalog feed -> $CATADD_REPO)"; break; }; sleep 5; done \
   || echo "WARN: catalog feed for $ID not uploaded"
 fi
 # قراءة عكسية: مجرد نجاح الرفع مش دليل إن السجل شايل الخريطة. لازم ننزّله تاني ونتأكد.
 if [ "$catadd_ok" = 1 ]; then
   for i in 1 2 3; do
-    if gh release download catadd -R "$CATADD_REPO" -p "catadd-$ID.json" -O catadd-back.json --clobber >/dev/null 2>&1; then
+    if CT="${CATADD_TOKEN:-$GH_TOKEN}" GH_TOKEN="${CATADD_TOKEN:-$GH_TOKEN}" gh release download catadd -R "$CATADD_REPO" -p "catadd-$ID.json" -O catadd-back.json --clobber >/dev/null 2>&1; then
       vmcount="$(jq '[.vm // {} | .[] | .[] | select(startswith("http") or startswith("tg://") or startswith("kd://") or startswith("mf://"))] | length' catadd-back.json 2>/dev/null || echo 0)"
       if [ "${vmcount:-0}" -ge 1 ]; then
         catadd_ok=2; VM_DURABLE=1

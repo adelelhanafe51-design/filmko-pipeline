@@ -34,6 +34,7 @@ jobs:
     timeout-minutes: 180
     env:
       GH_TOKEN: ${{ github.token }}
+      CATADD_TOKEN: ${{ secrets.CATADD_TOKEN }}
       ID: ${{ inputs.id }}
       TITLE_ID: ${{ inputs.title_id }}
       DOC_PATH: ${{ inputs.doc_path }}
