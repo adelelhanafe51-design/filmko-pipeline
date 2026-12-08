@@ -1,0 +1,75 @@
+{
+ "at": "2026-12-08T06:27:51.121856+00:00",
+ "v30": 1,
+ "v60": 4,
+ "rate_per_hour": 4,
+ "stalled": true,
+ "floor": 10,
+ "hung_min": 30,
+ "cancelled": [
+  {
+   "repo": "ahmedsalahes-byte/filmko-pipeline",
+   "run": 47998093865,
+   "name": "fetch ak530621361e",
+   "age": 31,
+   "code": 202
+  },
+  {
+   "repo": "ahmedsalahes-byte/filmko-pipeline",
+   "run": 47996651378,
+   "name": "fetch ak4f7384a13f",
+   "age": 43,
+   "code": 202
+  },
+  {
+   "repo": "ahmedsalahes-byte/filmko-pipeline",
+   "run": 47996606741,
+   "name": "fetch ak3d7a1910ce",
+   "age": 43,
+   "code": 202
+  },
+  {
+   "repo": "ahmedsalahes-byte/filmko-pipeline",
+   "run": 47996482485,
+   "name": "fetch ak2d27038a9a",
+   "age": 44,
+   "code": 202
+  }
+ ],
+ "queued_cancelled": [],
+ "redispatch": false,
+ "accounts": {
+  "adelelhanafe51-design/filmko-pipeline": {
+   "in_progress": 0,
+   "queued": 0,
+   "pending": 0,
+   "oldest": null
+  },
+  "adelelhanafe51-design/filmko-videos": {
+   "in_progress": 0,
+   "queued": 0,
+   "pending": 0,
+   "oldest": null
+  },
+  "ahmedsalahes-byte/filmko-pipeline": {
+   "in_progress": 4,
+   "queued": 9,
+   "pending": 2,
+   "oldest": {
+    "run": 47996482485,
+    "name": "fetch ak2d27038a9a",
+    "age": 44
+   }
+  },
+  "ahmedsalahes-byte/filmko-videos": {
+   "in_progress": 11,
+   "queued": 8,
+   "pending": 10,
+   "oldest": {
+    "run": 47998784724,
+    "name": "akwam auto",
+    "age": 26
+   }
+  }
+ }
+}
