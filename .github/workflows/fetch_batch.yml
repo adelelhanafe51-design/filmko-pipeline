@@ -84,3 +84,28 @@ jobs:
             python3 tools/mark_done.py "$id" "$_rc" 2>/dev/null || true
           done < /tmp/items.txt
           echo "BATCH RESULT ok=$ok failed=$bad skipped=$skipped"
+          echo "OK=$ok" >> "$GITHUB_ENV"
+
+      # أمر المستخدم (8 Dec): مفيش استنى للدورة المجدولة - أول ما الدفعة تنجح، كتالوج المستودع الرئيسي
+      # يتنشر على طول. الفهرس الثابت واحد لكل الحسابات، فالحساب التابع بيkick المستودع الرئيسي.
+      # لو التوكن مالوش admin على الرئيسي (403) بنطبع الكود ونكمّل - الدفعة نفسها ما تفشلش.
+      - name: نشر فوري - kick كتالوج المستودع الرئيسي بعد دفعة ناجحة
+        if: ${{ success() && env.OK != '' && env.OK != '0' }}
+        env:
+          GH_HOME: ${{ vars.HOME_REPO || 'aaaaaaaaaaaaaana-tech/filmko-jobs' }}
+          T1: ${{ secrets.GH_EXTRA }}
+          T2: ${{ secrets.GH_PAT }}
+        run: |
+          set -u
+          echo "batch ok=$OK - dispatching home catalog add"
+          for t in "${T1:-}" "${T2:-}"; do
+            [ -n "${t:-}" ] || continue
+            code=$(curl -s -o /tmp/d.json -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $t" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GH_HOME/actions/workflows/catalog_add.yml/dispatches" \
+              -d '{"ref":"main","inputs":{"deploy":"true"}}')
+            echo "catalog dispatch http=$code"
+            if [ "$code" = "204" ]; then echo "catalog kicked on $GH_HOME"; exit 0; fi
+            head -c 200 /tmp/d.json 2>/dev/null || true; echo
+          done
+          echo "catalog dispatch: no token with admin on $GH_HOME - the batch still publishes on the next home cycle"
