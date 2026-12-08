@@ -1,0 +1,46 @@
+name: draft-heal
+run-name: draft-heal
+# إصلاح: إصدار v- بيفضل draft لما الرفع بيتقطع (إلغاء/كونكرنسي)، وبعدها fetch بيشوفه
+# "already published (N assets)" ويخرج من غير ما ينشره، والعنوان يفضل فاشل للأبد.
+# هنا بننشر أي draft مكتمل الأصول وعمره أكبر من 20 دقيقة.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: draft-heal
+  cancel-in-progress: false
+jobs:
+  heal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: publish complete draft releases
+        shell: bash
+        run: |
+          set -u
+          now=$(date +%s); healed=0; seen=0
+          for pg in 1 2 3; do
+            gh api "repos/${{ github.repository }}/releases?per_page=100&page=$pg" \
+              --jq '.[] | select(.draft==true) | [.id, .tag_name, .created_at] | @tsv' > /tmp/dr.tsv || true
+            [ -s /tmp/dr.tsv ] || continue
+            while IFS=$'\t' read -r rid tag created; do
+              seen=$((seen+1))
+              vid="${tag#v-}"
+              case "$tag" in v-ak*) ;; *) continue;; esac
+              ts=$(date -d "$created" +%s 2>/dev/null || echo "$now")
+              [ $((now-ts)) -ge 1200 ] || continue          # لسه بيتـرفع
+              names=$(gh api "repos/${{ github.repository }}/releases/$rid" --jq '.assets[].name' 2>/dev/null || true)
+              printf '%s\n' "$names" | grep -qx "$vid.key2" || continue
+              printf '%s\n' "$names" | grep -qx "$vid.mirrors.json" || continue
+              printf '%s\n' "$names" | grep -qE "^$vid-[0-9]+\.flk$" || continue
+              if gh api -X PATCH "repos/${{ github.repository }}/releases/$rid" -f draft=false >/dev/null 2>&1; then
+                echo "published $tag"; healed=$((healed+1))
+              else echo "PATCH failed $tag"; fi
+            done < /tmp/dr.tsv
+          done
+          echo "draft-heal: drafts=$seen published=$healed"
