@@ -10,6 +10,29 @@ CAT = "work/cat"
 os.makedirs(f"{CAT}/k", exist_ok=True)
 os.makedirs(f"{CAT}/m", exist_ok=True)
 
+def _norm(b):
+    """مفاتيح vm لازم تكون <id>_<quality> لأن التطبيق بيدور على id + "_" (Cat.kt).
+    بنكتب الشكلين مع بعض فمفيش لينك بيضيع لو حد قرا القديم."""
+    try:
+        d = json.loads(b)
+    except Exception:
+        return b
+    vm = d.get("vm")
+    if isinstance(vm, dict) and vm:
+        out = {}
+        for kk, vv in vm.items():
+            out[kk] = vv
+            if "-" in kk:
+                a, _, q = kk.rpartition("-")
+                if a and q:
+                    out[a + "_" + q] = vv
+        d["vm"] = out
+        try:
+            return json.dumps(d, ensure_ascii=False).encode()
+        except Exception:
+            return b
+    return b
+
 def get(u):
     try:
         with urllib.request.urlopen(u, timeout=20) as r:
@@ -59,6 +82,7 @@ for tid in ids:
                     break
     if b:
         k_ok += 1
+        b = _norm(b)
         open(kp, "wb").write(b)
         open(f"{CAT}/m/{tid}.json", "wb").write(b)
         m_ok += 1
@@ -115,6 +139,7 @@ for wid in sorted(ep_ids):
         if not (b and b.lstrip()[:1] == b"{"):
             ep_skip += 1  # حلقة لسه ما اتنشرتش: مفيش k، فمفيش m
             continue
+    b = _norm(b)
     open(kp, "wb").write(b)
     open(f"{CAT}/m/{wid}.json", "wb").write(b)
     ep_ok += 1
