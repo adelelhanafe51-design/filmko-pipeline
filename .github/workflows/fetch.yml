@@ -236,7 +236,7 @@ jobs:
           #    نلف على كل المصادر (الرابط الأساسي + المرايا): مصدر بطيء أو ميت نسيبه ونكمل على اللي بعده.
           # Adel 20:50: aria2 الافتراضي --max-connection-per-server=1، فـ -x16 كان بيقع على اتصال
           # واحد (اللوج: CN:1، 0.9 ميجا/ث). دلوقتي 8 اتصالات لكل سيرفر صريحة.
-          ARIA_OPTS="-x8 -s8 -k1M --max-connection-per-server=8 -c --max-tries=3 --retry-wait=3 --timeout=30 --lowest-speed-limit=40K --file-allocation=none --summary-interval=15"
+          ARIA_OPTS="-x8 -s8 -k1M --max-connection-per-server=8 -c --max-tries=3 --retry-wait=3 --timeout=30 --lowest-speed-limit=20K --file-allocation=none --summary-interval=15"
           dl_aria_full() { # $1 = url — تنزيل كامل من غير سقف سرعة (للمصدر الأسرع في الآخر)
             local u="$1" chk host t0 el sz
             host="$(printf '%s' "$u" | sed -E 's#^[a-z]+://([^/]+).*#\1#')"
